@@ -1,5 +1,7 @@
 package dev.anilbeesetti.nextplayer.feature.videopicker.screens.mediapicker
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,13 +42,14 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -55,6 +58,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,12 +86,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
-import com.google.accompanist.permissions.rememberPermissionState
+import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import com.google.accompanist.permissions.shouldShowRationale
 import dev.anilbeesetti.nextplayer.core.common.extensions.isTelevision
 import dev.anilbeesetti.nextplayer.core.common.storagePermission
 import dev.anilbeesetti.nextplayer.core.domain.MediaHolder
+import dev.anilbeesetti.nextplayer.core.media.services.MediaFolder
+import dev.anilbeesetti.nextplayer.core.media.services.MediaFolderWhitelistStore
 import dev.anilbeesetti.nextplayer.core.media.services.MediaOperationsService
+import dev.anilbeesetti.nextplayer.core.media.services.MediaStoreMediaService
 import dev.anilbeesetti.nextplayer.core.media.services.TransferMode
 import dev.anilbeesetti.nextplayer.core.media.services.TransferProgress
 import dev.anilbeesetti.nextplayer.core.model.ApplicationPreferences
@@ -133,6 +140,7 @@ import dev.anilbeesetti.nextplayer.feature.videopicker.state.rememberSelectionMa
 import dev.anilbeesetti.nextplayer.feature.videopicker.state.toSelectedFolder
 import dev.anilbeesetti.nextplayer.feature.videopicker.state.toSelectedVideo
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 @Composable
 fun MediaPickerScreen(viewModel: MediaPickerViewModel) {
@@ -158,27 +166,39 @@ internal fun MediaPickerScreenContent(
 ) {
     val selectionManager = rememberSelectionManager()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val isTv = remember { context.isTelevision }
     val focusState = rememberRestorableFocusState()
     val hasMedia = (state.mediaDataState as? DataState.Success)?.value
         ?.let { it.folders.isNotEmpty() || it.videos.isNotEmpty() } == true
     val navigationBottomPadding = LocalNavigationBottomPadding.current
 
-    // Re-enter the content region so its previously focused item is restored.
     val topBarDownModifier = if (isTv && hasMedia) {
         Modifier.focusProperties { down = focusState.requester }
     } else {
         Modifier
     }
-    val permissionState = rememberPermissionState(permission = storagePermission)
-    var wasPermissionGranted by remember { mutableStateOf(permissionState.status.isGranted) }
 
-    LaunchedEffect(permissionState.status.isGranted) {
-        val isPermissionGranted = permissionState.status.isGranted
-        if (isPermissionGranted && !wasPermissionGranted) {
+    val requiredPermissions = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            listOf(
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_AUDIO,
+            )
+        } else {
+            listOf(storagePermission)
+        }
+    }
+    val permissionsState = rememberMultiplePermissionsState(permissions = requiredPermissions)
+    val primaryPermission = permissionsState.permissions.first()
+    val hasStorageAccess = permissionsState.permissions.any { it.status.isGranted }
+    var wasPermissionGranted by remember { mutableStateOf(hasStorageAccess) }
+
+    LaunchedEffect(hasStorageAccess) {
+        if (hasStorageAccess && !wasPermissionGranted) {
             onAction(MediaPickerAction.OnPermissionAccepted)
         }
-        wasPermissionGranted = isPermissionGranted
+        wasPermissionGranted = hasStorageAccess
     }
     val lazyGridState = rememberLazyGridState()
     val selectVideoFileLauncher = rememberLauncherForActivityResult(
@@ -187,6 +207,7 @@ internal fun MediaPickerScreenContent(
     )
 
     var showQuickSettingsDialog by rememberSaveable { mutableStateOf(value = false) }
+    var showFolderWhitelistDialog by rememberSaveable { mutableStateOf(value = false) }
     var showRenameActionFor: Video? by rememberSaveable { mutableStateOf(value = null) }
     var showDeleteVideosConfirmation by rememberSaveable { mutableStateOf(value = false) }
 
@@ -205,18 +226,19 @@ internal fun MediaPickerScreenContent(
                 MediaPickerAction.PlaySelectedItems(selectionItems = setOf(element = selectedItem)),
             )
 
-            null -> selectVideoFileLauncher.launch(input = "video/*")
+            null -> selectVideoFileLauncher.launch(input = "*/*")
         }
     }
 
     BindTopLevelBottomBarVisible(
-        visible =
-            state.folderName != null || !selectionManager.isInSelectionMode,
+        visible = !selectionManager.isInSelectionMode,
     )
 
-    if (state.folderName == null) {
+    val detailFabKey = remember { "detail_fab:${java.util.UUID.randomUUID()}" }
+
+    if (!selectionManager.isInSelectionMode) {
         BindTopLevelFab(
-            key = TopLevelFabKey.MEDIA,
+            key = if (state.folderName == null) TopLevelFabKey.MEDIA else detailFabKey,
             icon = NextIcons.Play,
             onClick = onFabClick,
         )
@@ -227,6 +249,7 @@ internal fun MediaPickerScreenContent(
         (state.mediaDataState as? DataState.Success)?.value?.run { folders.size + videos.size } ?: 0
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0.dp),
         topBar = {
             NextTopAppBar(
                 title = {
@@ -311,6 +334,15 @@ internal fun MediaPickerScreenContent(
                         }
                     } else {
                         IconButton(
+                            onClick = { showFolderWhitelistDialog = true },
+                            modifier = topBarDownModifier.tvFocusRing(isTv = isTv),
+                        ) {
+                            Icon(
+                                imageVector = NextIcons.Folder,
+                                contentDescription = "Select folders to scan",
+                            )
+                        }
+                        IconButton(
                             onClick = { onAction(MediaPickerAction.OnSearchClick) },
                             modifier = topBarDownModifier.tvFocusRing(isTv = isTv),
                         ) {
@@ -345,7 +377,7 @@ internal fun MediaPickerScreenContent(
             SelectionActionsSheet(
                 show =
                     selectionManager.isInSelectionMode &&
-                        selectionManager.selectionItems.isNotEmpty(),
+                            selectionManager.selectionItems.isNotEmpty(),
                 contentFocusRequester = focusState.requester,
                 showRenameAction = selectionManager.isSingleVideoSelected,
                 showInfoAction = selectionManager.isSingleVideoSelected,
@@ -394,22 +426,6 @@ internal fun MediaPickerScreenContent(
                 onDeleteAction = { showDeleteVideosConfirmation = true },
             )
         },
-        floatingActionButton = {
-            if (state.folderName != null && !selectionManager.isInSelectionMode) {
-                FloatingActionButton(
-                    onClick = onFabClick,
-                    modifier = Modifier
-                        .tvFocusRing(shape = MaterialTheme.shapes.large)
-                        .focusProperties { if (isTv && hasMedia) up = focusState.requester },
-                    shape = MaterialTheme.shapes.large,
-                ) {
-                    Icon(
-                        imageVector = NextIcons.Play,
-                        contentDescription = stringResource(R.string.play),
-                    )
-                }
-            }
-        },
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) { scaffoldPadding ->
         Box(
@@ -424,12 +440,12 @@ internal fun MediaPickerScreenContent(
                 )
                 .background(MaterialTheme.colorScheme.background),
         ) {
-            if (!permissionState.status.isGranted) {
+            if (!hasStorageAccess) {
                 PermissionMissingView(
-                    isGranted = permissionState.status.isGranted,
-                    showRationale = permissionState.status.shouldShowRationale,
-                    permission = permissionState.permission,
-                    launchPermissionRequest = { permissionState.launchPermissionRequest() },
+                    isGranted = primaryPermission.status.isGranted,
+                    showRationale = primaryPermission.status.shouldShowRationale,
+                    permission = primaryPermission.permission,
+                    launchPermissionRequest = { permissionsState.launchMultiplePermissionRequest() },
                 ) {}
                 return@Scaffold
             }
@@ -488,6 +504,16 @@ internal fun MediaPickerScreenContent(
 
     BackHandler(enabled = selectionManager.isInSelectionMode) {
         selectionManager.exitSelectionMode()
+    }
+
+    if (showFolderWhitelistDialog) {
+        FolderWhitelistDialog(
+            onDismiss = { showFolderWhitelistDialog = false },
+            onApplied = {
+                showFolderWhitelistDialog = false
+                onAction(MediaPickerAction.Refresh)
+            },
+        )
     }
 
     if (showQuickSettingsDialog) {
@@ -576,6 +602,173 @@ internal fun MediaPickerScreenContent(
 }
 
 @Composable
+private fun FolderWhitelistDialog(
+    onDismiss: () -> Unit,
+    onApplied: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var allFolders by remember { mutableStateOf<List<MediaFolder>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+    var whitelistEnabled by remember {
+        mutableStateOf(MediaFolderWhitelistStore.isWhitelistEnabled(context))
+    }
+    var selectedPaths by remember {
+        mutableStateOf(MediaFolderWhitelistStore.getAllowedFolders(context))
+    }
+    var includeAudio by remember {
+        mutableStateOf(MediaFolderWhitelistStore.isIncludeAudioEnabled(context))
+    }
+
+    LaunchedEffect(includeAudio) {
+        isLoading = true
+        val service = MediaStoreMediaService(context = context, applicationScope = scope)
+        allFolders = service.fetchAllUnfilteredFolders()
+        isLoading = false
+    }
+
+    NextDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = "Select Folders to Scan") },
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            includeAudio = !includeAudio
+                            MediaFolderWhitelistStore.setIncludeAudioEnabled(context, includeAudio)
+                        }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Scan audio files",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Switch(
+                        checked = includeAudio,
+                        onCheckedChange = {
+                            includeAudio = it
+                            MediaFolderWhitelistStore.setIncludeAudioEnabled(context, it)
+                        },
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { whitelistEnabled = !whitelistEnabled }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Only show selected folders",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = if (whitelistEnabled) {
+                                "${selectedPaths.size} folder(s) selected"
+                            } else {
+                                "Showing all folders"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = whitelistEnabled,
+                        onCheckedChange = { whitelistEnabled = it },
+                    )
+                }
+
+                HorizontalDivider()
+
+                if (isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        LinearProgressIndicator()
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                        items(
+                            items = allFolders,
+                            key = { it.path },
+                        ) { folder ->
+                            val isChecked = selectedPaths.contains(folder.path)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        whitelistEnabled = true
+                                        selectedPaths = if (isChecked) {
+                                            selectedPaths - folder.path
+                                        } else {
+                                            selectedPaths + folder.path
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = { checked ->
+                                        whitelistEnabled = true
+                                        selectedPaths = if (checked) {
+                                            selectedPaths + folder.path
+                                        } else {
+                                            selectedPaths - folder.path
+                                        }
+                                    },
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = folder.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${folder.videosCount} items · ${folder.path}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    MediaFolderWhitelistStore.setIncludeAudioEnabled(context, includeAudio)
+                    if (whitelistEnabled && selectedPaths.isNotEmpty()) {
+                        MediaFolderWhitelistStore.setAllowedFolders(context, selectedPaths)
+                    } else {
+                        MediaFolderWhitelistStore.setWhitelistEnabled(context, false)
+                    }
+                    onApplied()
+                },
+            ) {
+                Text(text = stringResource(R.string.done))
+            }
+        },
+        dismissButton = { CancelButton(onClick = onDismiss) },
+    )
+}
+
+@Composable
 private fun TransferProgressDialog(
     mode: TransferMode,
     progress: TransferProgress,
@@ -632,9 +825,6 @@ private fun TransferProgressDialog(
     }
 }
 
-/**
- * A labelled progress bar. A null [fraction] renders an indeterminate bar with no percentage.
- */
 @Composable
 private fun ProgressSection(label: String, fraction: Float?) {
     val animatedFraction by animateFloatAsState(
@@ -870,7 +1060,6 @@ private fun SetupVaultPinDialog(onDismiss: () -> Unit, onPinConfirmed: (String) 
             color = MaterialTheme.colorScheme.surfaceContainer,
         ) {
             if (isTv) {
-                // Landscape TV: info on the left, keypad on the right so it fits a short screen.
                 Row(
                     modifier = Modifier.padding(24.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -934,7 +1123,6 @@ private fun SetupPinHeader(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Lock icon — matches the vault PIN screen's icon box
         Box(
             modifier = Modifier
                 .clip(MaterialTheme.shapes.large)
@@ -1164,10 +1352,13 @@ private fun SelectionActionsSheet(
     val context = LocalContext.current
     val isTv = remember { context.isTelevision }
     val firstActionFocusRequester = remember { FocusRequester() }
+    val navBottomPadding = LocalNavigationBottomPadding.current
     AnimatedVisibility(
-        modifier = modifier.windowInsetsPadding(
-            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
-        ),
+        modifier = modifier
+            .windowInsetsPadding(
+                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
+            )
+            .padding(bottom = navBottomPadding),
         visible = show,
         enter = slideInVertically { it },
         exit = slideOutVertically { it },
@@ -1191,7 +1382,9 @@ private fun SelectionActionsSheet(
                         focusRestorer(fallback = firstActionFocusRequester).focusGroup()
                             .focusProperties { up = contentFocusRequester }
                     }
-                    .navigationBarsPadding()
+                    .thenIf(condition = navBottomPadding == 0.dp) {
+                        navigationBarsPadding()
+                    }
                     .padding(
                         horizontal = 8.dp,
                         vertical = 12.dp,

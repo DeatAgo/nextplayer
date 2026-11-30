@@ -37,6 +37,7 @@ fun PlayerOrientationEffect(
     player: Player,
     screenOrientation: ScreenOrientation,
     orientationOverride: Int? = null,
+    isInPictureInPictureMode: Boolean = false,
 ) {
     val activity = LocalActivity.current ?: return
     LaunchedEffect(
@@ -44,7 +45,10 @@ fun PlayerOrientationEffect(
         player,
         screenOrientation,
         orientationOverride,
+        isInPictureInPictureMode,
     ) {
+        if (isInPictureInPictureMode) return@LaunchedEffect
+
         if (orientationOverride != null) {
             activity.requestedOrientation = if (orientationOverride == 99999) {
                 activity.videoBasedOrientation(player)
@@ -71,12 +75,12 @@ fun PlayerOrientationEffect(
         }
         player.listen { events ->
             if ((
-                    orientationOverride == 99999 ||
-                        (
-                            orientationOverride == null &&
-                                screenOrientation == ScreenOrientation.VIDEO_ORIENTATION
-                            )
-                    ) &&
+                        orientationOverride == 99999 ||
+                                (
+                                        orientationOverride == null &&
+                                                screenOrientation == ScreenOrientation.VIDEO_ORIENTATION
+                                        )
+                        ) &&
                 events.contains(Player.EVENT_VIDEO_SIZE_CHANGED)
             ) {
                 activity.requestedOrientation = activity.videoBasedOrientation(player)

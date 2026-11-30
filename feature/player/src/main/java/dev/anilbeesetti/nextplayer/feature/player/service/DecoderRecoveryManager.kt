@@ -116,7 +116,8 @@ private class TrackRecovery {
 }
 
 private fun DecoderMode.fallbackModes(): List<DecoderMode> = when (this) {
-    DecoderMode.AUTO -> listOf(DecoderMode.FFMPEG)
-    DecoderMode.HARDWARE, DecoderMode.HW_PLUS -> listOf(DecoderMode.FFMPEG)
+    DecoderMode.AUTO -> listOf(DecoderMode.HW_PLUS, DecoderMode.FFMPEG)
+    DecoderMode.HARDWARE -> listOf(DecoderMode.HW_PLUS, DecoderMode.FFMPEG)
+    DecoderMode.HW_PLUS -> listOf(DecoderMode.FFMPEG)
     DecoderMode.FFMPEG -> listOf(DecoderMode.AUTO)
 }

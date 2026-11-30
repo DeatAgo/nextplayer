@@ -1,5 +1,10 @@
 package dev.anilbeesetti.nextplayer.feature.videopicker.composables
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.util.LruCache
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +21,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
@@ -45,6 +52,8 @@ import androidx.compose.ui.unit.min
 import androidx.core.net.toUri
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.request.bitmapConfig
 import coil3.request.crossfade
 import dev.anilbeesetti.nextplayer.core.model.ApplicationPreferences
 import dev.anilbeesetti.nextplayer.core.model.MediaLayoutMode
@@ -54,8 +63,66 @@ import dev.anilbeesetti.nextplayer.core.ui.R
 import dev.anilbeesetti.nextplayer.core.ui.components.NextSegmentedListItem
 import dev.anilbeesetti.nextplayer.core.ui.designsystem.NextIcons
 import dev.anilbeesetti.nextplayer.core.ui.theme.NextPlayerTheme
+import java.io.File
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+
+private val listAudioCoverBytesCache = LruCache<String, ByteArray>(120)
+private val noCoverUriCache = LruCache<String, Boolean>(400)
+private val audioThumbnailSemaphore = Semaphore(2)
+
+private fun extractAudioCoverBytes(context: Context, uriString: String): ByteArray? {
+    listAudioCoverBytesCache.get(uriString)?.let { return it }
+    if (noCoverUriCache.get(uriString) == true) return null
+
+    val retriever = MediaMetadataRetriever()
+    return try {
+        val uri = uriString.toUri()
+        val scheme = uri.scheme?.lowercase()
+        var set = false
+        if (scheme == null || scheme == "file") {
+            val path = uri.path ?: uriString
+            if (File(path).exists()) {
+                retriever.setDataSource(path)
+                set = true
+            }
+        }
+        if (!set) {
+            val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+            if (pfd != null) {
+                pfd.use { retriever.setDataSource(it.fileDescriptor) }
+                set = true
+            }
+        }
+        if (!set) {
+            retriever.setDataSource(context, uri)
+        }
+
+        val bytes = retriever.embeddedPicture
+        if (bytes == null || bytes.isEmpty()) {
+            noCoverUriCache.put(uriString, true)
+            return null
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            noCoverUriCache.put(uriString, true)
+            return null
+        }
+
+        listAudioCoverBytesCache.put(uriString, bytes)
+        bytes
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
 
 @Composable
 fun VideoItem(
@@ -272,10 +339,10 @@ private fun Video.isLocalUri(): Boolean {
         other = "content",
         ignoreCase = true,
     ) ||
-        scheme.equals(
-            other = "file",
-            ignoreCase = true,
-        )
+            scheme.equals(
+                other = "file",
+                ignoreCase = true,
+            )
 }
 
 @Composable
@@ -286,6 +353,38 @@ private fun ThumbnailView(
 ) {
     val context = LocalContext.current
     val isLocalVideo = remember(video.uriString) { video.isLocalUri() }
+    val isAudioOnly = video.width == 0 && video.height == 0
+
+    val cachedBytes = remember(video.uriString) {
+        if (isAudioOnly) listAudioCoverBytesCache.get(video.uriString) else null
+    }
+    val audioCoverBytes by produceState<ByteArray?>(
+        initialValue = cachedBytes,
+        key1 = video.uriString,
+        key2 = isAudioOnly,
+        key3 = preferences.showThumbnailField,
+    ) {
+        if (!isAudioOnly || !preferences.showThumbnailField || !isLocalVideo) {
+            value = null
+            return@produceState
+        }
+        listAudioCoverBytesCache.get(video.uriString)?.let {
+            value = it
+            return@produceState
+        }
+        if (noCoverUriCache.get(video.uriString) == true) {
+            value = null
+            return@produceState
+        }
+        // Skip disk extraction if item scrolls past rapidly during a fling
+        delay(60L)
+        value = audioThumbnailSemaphore.withPermit {
+            withContext(Dispatchers.IO) {
+                extractAudioCoverBytes(context, video.uriString)
+            }
+        }
+    }
+
     val isNew by produceState(
         initialValue = video.isNew(thresholdDays = preferences.newVideoThresholdDays),
         key1 = video.dateAdded,
@@ -304,7 +403,7 @@ private fun ThumbnailView(
             .aspectRatio(ratio = 16f / 10f),
     ) {
         Icon(
-            imageVector = NextIcons.Video,
+            imageVector = if (isAudioOnly) Icons.Rounded.MusicNote else NextIcons.Video,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.surfaceColorAtElevation(100.dp),
             modifier = Modifier
@@ -312,16 +411,22 @@ private fun ThumbnailView(
                 .fillMaxSize(fraction = 0.5f),
         )
         if (preferences.showThumbnailField && isLocalVideo) {
-            AsyncImage(
-                model = ImageRequest.Builder(context = context)
-                    .data(video.uriString)
-                    .crossfade(enable = true)
-                    .build(),
-                contentDescription = null,
-                alignment = Alignment.Center,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            val thumbnailData: Any? = if (isAudioOnly) audioCoverBytes else video.uriString
+            if (thumbnailData != null) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context = context)
+                        .data(thumbnailData)
+                        .memoryCacheKey("thumb_${video.uriString}")
+                        .bitmapConfig(Bitmap.Config.ARGB_8888)
+                        .allowHardware(true)
+                        .crossfade(enable = true)
+                        .build(),
+                    contentDescription = null,
+                    alignment = Alignment.Center,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
         if (preferences.showDurationField && video.duration > 0 &&
             video.formattedDuration.isNotBlank()

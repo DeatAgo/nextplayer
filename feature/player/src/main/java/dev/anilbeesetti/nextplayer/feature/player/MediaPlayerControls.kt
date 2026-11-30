@@ -23,6 +23,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -59,6 +60,9 @@ internal fun MediaPlayerControls(
     onPictureInPictureClick: () -> Unit,
     modifier: Modifier = Modifier,
     dpadUpDown: Int? = null,
+    mediaInfoPanelSize: Dp = 360.dp,
+    onMediaInfoPanelSizeChange: (Dp) -> Unit = {},
+    onMediaInfoVisibilityChanged: (Boolean) -> Unit = {},
 ) {
     val playerPreferences = state.playerPreferences
     val metadataState = rememberMetadataState(player = player)
@@ -75,12 +79,26 @@ internal fun MediaPlayerControls(
         dpadUpDown = dpadUpDown,
     )
     var overlayView by remember { mutableStateOf<OverlayView?>(value = null) }
+    LaunchedEffect(overlayView) {
+        onMediaInfoVisibilityChanged(overlayView == OverlayView.MEDIA_INFO)
+    }
     LaunchedEffect(metadataState.mediaId) {
         if (overlayView == OverlayView.CHAPTERS) overlayView = null
+        val currentId = metadataState.mediaId
+        if (overlayView == OverlayView.MEDIA_INFO && !currentId.isNullOrBlank()) {
+            onAction(PlayerAction.LoadMediaInfo(uri = currentId))
+        }
     }
 
     fun showOverlay(overlay: OverlayView) {
         controlsVisibilityState.hideControls()
+        if (overlay == OverlayView.MEDIA_INFO) {
+            val uri = player.currentMediaItem?.localConfiguration?.uri?.toString()
+                ?: metadataState.mediaId
+            if (!uri.isNullOrBlank()) {
+                onAction(PlayerAction.LoadMediaInfo(uri = uri))
+            }
+        }
         overlayView = overlay
     }
 
@@ -124,9 +142,9 @@ internal fun MediaPlayerControls(
                         .onPreviewKeyEvent { keyEvent ->
                             if (overlayView != null ||
                                 (
-                                    !isTv && keyEvent.key != Key.DirectionUp &&
-                                        keyEvent.key != Key.DirectionDown
-                                    )
+                                        !isTv && keyEvent.key != Key.DirectionUp &&
+                                                keyEvent.key != Key.DirectionDown
+                                        )
                             ) {
                                 false
                             } else {
@@ -186,6 +204,9 @@ internal fun MediaPlayerControls(
                 overlayView = overlayView,
                 chapters = chaptersState.chapters,
                 currentChapterIndex = chaptersState.currentChapterIndex,
+                mediaInfoState = state.mediaInfoState,
+                mediaInfoPanelSize = mediaInfoPanelSize,
+                onMediaInfoPanelSizeChange = onMediaInfoPanelSizeChange,
                 onChapterSelected = { chapter ->
                     if (player.isCurrentMediaItemSeekable) {
                         player.seekTo(chapter.startTimeMs)

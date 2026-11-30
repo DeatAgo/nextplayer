@@ -51,6 +51,9 @@ class AppearancePreferencesViewModel(
 
             is AppearancePreferencesEvent.ToggleUseHighContrastDarkTheme ->
                 toggleUseHighContrastDarkTheme()
+
+            is AppearancePreferencesEvent.UpdateCustomThemeColor ->
+                updateCustomThemeColor(action.color)
         }
     }
 
@@ -95,6 +98,17 @@ class AppearancePreferencesViewModel(
             }
         }
     }
+
+    private fun updateCustomThemeColor(color: Int?) {
+        viewModelScope.launch {
+            preferencesRepository.updateApplicationPreferences {
+                it.copy(
+                    customThemeColor = color,
+                    useDynamicColors = if (color != null) false else it.useDynamicColors,
+                )
+            }
+        }
+    }
 }
 
 @Stable
@@ -111,8 +125,10 @@ sealed interface AppearancePreferencesEvent {
     data class UpdateThemeConfig(val themeConfig: ThemeConfig) : AppearancePreferencesEvent
     data object ToggleUseDynamicColors : AppearancePreferencesEvent
     data object ToggleUseHighContrastDarkTheme : AppearancePreferencesEvent
+    data class UpdateCustomThemeColor(val color: Int?) : AppearancePreferencesEvent
 }
 
 sealed interface AppearancePreferenceDialog {
     data object Theme : AppearancePreferenceDialog
+    data object CustomColor : AppearancePreferenceDialog
 }

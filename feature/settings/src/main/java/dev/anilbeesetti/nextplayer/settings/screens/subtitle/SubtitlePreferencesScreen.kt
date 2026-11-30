@@ -20,7 +20,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringArrayResource
@@ -67,14 +66,14 @@ private fun SubtitlePreferencesScreenContent(
     state: SubtitlePreferencesUiState,
     onAction: (SubtitlePreferencesUiEvent) -> Unit,
 ) {
-    val languages = remember {
+    val defaultLabel = stringResource(id = R.string.default_name)
+    val noneLabel = stringResource(id = R.string.none)
+    val languages = remember(defaultLabel, noneLabel) {
         listOf(
-            element = Pair(
-                first = "None",
-                second = "",
-            ),
+            Pair(first = defaultLabel, second = ""),
+            Pair(first = noneLabel, second = "none"),
         ) +
-            LocalesHelper.getAvailableLocales()
+                LocalesHelper.getAvailableLocales()
     }
     val charsetResource = stringArrayResource(id = R.array.charsets_list)
     val context = LocalContext.current
@@ -115,12 +114,13 @@ private fun SubtitlePreferencesScreenContent(
             ) {
                 ClickablePreferenceItem(
                     title = stringResource(id = R.string.preferred_subtitle_lang),
-                    description =
-                        LocalesHelper.getLocaleDisplayLanguage(
+                    description = when (state.preferences.preferredSubtitleLanguage) {
+                        "" -> defaultLabel
+                        "none" -> noneLabel
+                        else -> LocalesHelper.getLocaleDisplayLanguage(
                             state.preferences.preferredSubtitleLanguage,
-                        )
-                            .takeIf { it.isNotBlank() }
-                            ?: stringResource(R.string.preferred_subtitle_lang_description),
+                        ).ifBlank { defaultLabel }
+                    },
                     icon = NextIcons.Language,
                     onClick = {
                         onAction(

@@ -6,8 +6,7 @@ import android.net.Uri
 import androidx.navigation3.runtime.EntryProviderScope
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
-import dev.anilbeesetti.nextplayer.feature.player.PlayerActivity
-import dev.anilbeesetti.nextplayer.feature.player.utils.PlayerApi
+import dev.anilbeesetti.nextplayer.feature.player.InAppPlaybackManager
 import dev.anilbeesetti.nextplayer.feature.videopicker.navigation.mediaPickerEntry
 import dev.anilbeesetti.nextplayer.feature.videopicker.navigation.navigateToMediaPickerScreen
 import dev.anilbeesetti.nextplayer.feature.videopicker.navigation.navigateToSearch
@@ -64,23 +63,8 @@ private fun Context.startPlayback(uri: Uri, playlist: List<Uri>?, grantReadPermi
             )
         }
     }
-    val intent = Intent(
-        this,
-        PlayerActivity::class.java,
-    ).apply {
-        action = Intent.ACTION_VIEW
-        data = uri
-        playlist?.let {
-            putExtra(
-                "video_list_is_explicit",
-                true,
-            )
-            putParcelableArrayListExtra(
-                PlayerApi.API_PLAYLIST,
-                ArrayList(it),
-            )
-        }
-        if (grantReadPermission) addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    startActivity(intent)
+    InAppPlaybackManager.play(
+        uri = uri,
+        playlist = playlist,
+    )
 }

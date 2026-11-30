@@ -3,6 +3,7 @@ package dev.anilbeesetti.nextplayer.core.ui.theme
 import android.os.Build
 import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.darkColorScheme
@@ -10,6 +11,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
 private val lightScheme = lightColorScheme(
@@ -150,7 +152,7 @@ private val highContrastLightColorScheme = lightColorScheme(
     surfaceVariant = surfaceVariantLightHighContrast,
     onSurfaceVariant = onSurfaceVariantLightHighContrast,
     outline = outlineLightHighContrast,
-    outlineVariant = outlineVariantLightHighContrast,
+    outlineVariant = outlineLightHighContrast,
     scrim = scrimLightHighContrast,
     inverseSurface = inverseSurfaceLightHighContrast,
     inverseOnSurface = inverseOnSurfaceLightHighContrast,
@@ -245,33 +247,31 @@ fun NextPlayerTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     highContrastDarkTheme: Boolean = false,
     dynamicColor: Boolean = true,
+    customColor: Int? = null,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = when {
+    val baseScheme = when {
         dynamicColor && supportsDynamicTheming() -> {
             val context = LocalContext.current
-            when {
-                darkTheme && highContrastDarkTheme -> dynamicDarkColorScheme(
-                    context = context,
-                ).copy(
-                    background = backgroundPureBlack,
-                    surface = surfacePureBlack,
-                    surfaceDim = surfaceDimPureBlack,
-                    surfaceBright = surfaceBrightPureBlack,
-                    surfaceContainerLowest = surfaceContainerLowestPureBlack,
-                    surfaceContainerLow = surfaceContainerLowPureBlack,
-                    surfaceContainer = surfaceContainerPureBlack,
-                    surfaceContainerHigh = surfaceContainerHighPureBlack,
-                    surfaceContainerHighest = surfaceContainerHighestPureBlack,
-                )
-
-                darkTheme -> dynamicDarkColorScheme(context = context)
-
-                else -> dynamicLightColorScheme(context = context)
+            if (darkTheme) {
+                dynamicDarkColorScheme(context = context)
+            } else {
+                dynamicLightColorScheme(context = context)
             }
         }
 
-        darkTheme && highContrastDarkTheme -> darkScheme.copy(
+        customColor != null -> generateCustomColorScheme(
+            seedColor = Color(customColor),
+            darkTheme = darkTheme,
+        )
+
+        darkTheme -> darkScheme
+
+        else -> lightScheme
+    }
+
+    val colorScheme = if (darkTheme && highContrastDarkTheme) {
+        baseScheme.copy(
             background = backgroundPureBlack,
             surface = surfacePureBlack,
             surfaceDim = surfaceDimPureBlack,
@@ -282,10 +282,8 @@ fun NextPlayerTheme(
             surfaceContainerHigh = surfaceContainerHighPureBlack,
             surfaceContainerHighest = surfaceContainerHighestPureBlack,
         )
-
-        darkTheme -> darkScheme
-
-        else -> lightScheme
+    } else {
+        baseScheme
     }
 
     MaterialTheme(
@@ -294,6 +292,97 @@ fun NextPlayerTheme(
         motionScheme = MotionScheme.expressive(),
         content = content,
     )
+}
+
+private fun generateCustomColorScheme(
+    seedColor: Color,
+    darkTheme: Boolean,
+): ColorScheme {
+    val argb = android.graphics.Color.argb(
+        255,
+        (seedColor.red * 255).toInt(),
+        (seedColor.green * 255).toInt(),
+        (seedColor.blue * 255).toInt(),
+    )
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(argb, hsv)
+    val hue = hsv[0]
+    val sat = hsv[1].coerceAtLeast(0.35f)
+
+    fun tone(h: Float, s: Float, v: Float): Color {
+        val c = android.graphics.Color.HSVToColor(
+            floatArrayOf((h + 360f) % 360f, s.coerceIn(0f, 1f), v.coerceIn(0f, 1f)),
+        )
+        return Color(c)
+    }
+
+    return if (darkTheme) {
+        darkColorScheme(
+            primary = tone(hue, sat * 0.55f, 0.92f),
+            onPrimary = tone(hue, sat * 0.85f, 0.22f),
+            primaryContainer = tone(hue, sat * 0.75f, 0.34f),
+            onPrimaryContainer = tone(hue, sat * 0.25f, 0.96f),
+            secondary = tone(hue, sat * 0.32f, 0.84f),
+            onSecondary = tone(hue, sat * 0.55f, 0.22f),
+            secondaryContainer = tone(hue, sat * 0.42f, 0.30f),
+            onSecondaryContainer = tone(hue, sat * 0.20f, 0.92f),
+            tertiary = tone(hue + 45f, sat * 0.45f, 0.86f),
+            onTertiary = tone(hue + 45f, sat * 0.70f, 0.22f),
+            tertiaryContainer = tone(hue + 45f, sat * 0.55f, 0.32f),
+            onTertiaryContainer = tone(hue + 45f, sat * 0.22f, 0.94f),
+            background = tone(hue, 0.08f, 0.08f),
+            onBackground = tone(hue, 0.05f, 0.91f),
+            surface = tone(hue, 0.08f, 0.08f),
+            onSurface = tone(hue, 0.05f, 0.91f),
+            surfaceVariant = tone(hue, 0.14f, 0.26f),
+            onSurfaceVariant = tone(hue, 0.10f, 0.80f),
+            outline = tone(hue, 0.12f, 0.58f),
+            outlineVariant = tone(hue, 0.14f, 0.28f),
+            inverseSurface = tone(hue, 0.05f, 0.91f),
+            inverseOnSurface = tone(hue, 0.08f, 0.18f),
+            inversePrimary = tone(hue, sat * 0.80f, 0.45f),
+            surfaceDim = tone(hue, 0.08f, 0.08f),
+            surfaceBright = tone(hue, 0.10f, 0.22f),
+            surfaceContainerLowest = tone(hue, 0.08f, 0.05f),
+            surfaceContainerLow = tone(hue, 0.09f, 0.10f),
+            surfaceContainer = tone(hue, 0.10f, 0.13f),
+            surfaceContainerHigh = tone(hue, 0.11f, 0.17f),
+            surfaceContainerHighest = tone(hue, 0.12f, 0.21f),
+        )
+    } else {
+        lightColorScheme(
+            primary = tone(hue, sat * 0.82f, 0.44f),
+            onPrimary = Color.White,
+            primaryContainer = tone(hue, sat * 0.26f, 0.94f),
+            onPrimaryContainer = tone(hue, sat * 0.90f, 0.18f),
+            secondary = tone(hue, sat * 0.36f, 0.42f),
+            onSecondary = Color.White,
+            secondaryContainer = tone(hue, sat * 0.22f, 0.91f),
+            onSecondaryContainer = tone(hue, sat * 0.55f, 0.18f),
+            tertiary = tone(hue + 45f, sat * 0.55f, 0.44f),
+            onTertiary = Color.White,
+            tertiaryContainer = tone(hue + 45f, sat * 0.24f, 0.93f),
+            onTertiaryContainer = tone(hue + 45f, sat * 0.75f, 0.18f),
+            background = tone(hue, 0.03f, 0.98f),
+            onBackground = tone(hue, 0.10f, 0.12f),
+            surface = tone(hue, 0.03f, 0.98f),
+            onSurface = tone(hue, 0.10f, 0.12f),
+            surfaceVariant = tone(hue, 0.10f, 0.90f),
+            onSurfaceVariant = tone(hue, 0.14f, 0.30f),
+            outline = tone(hue, 0.14f, 0.48f),
+            outlineVariant = tone(hue, 0.10f, 0.80f),
+            inverseSurface = tone(hue, 0.10f, 0.18f),
+            inverseOnSurface = tone(hue, 0.04f, 0.95f),
+            inversePrimary = tone(hue, sat * 0.55f, 0.90f),
+            surfaceDim = tone(hue, 0.06f, 0.87f),
+            surfaceBright = tone(hue, 0.03f, 0.98f),
+            surfaceContainerLowest = Color.White,
+            surfaceContainerLow = tone(hue, 0.04f, 0.96f),
+            surfaceContainer = tone(hue, 0.05f, 0.94f),
+            surfaceContainerHigh = tone(hue, 0.06f, 0.92f),
+            surfaceContainerHighest = tone(hue, 0.07f, 0.89f),
+        )
+    }
 }
 
 @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.S)

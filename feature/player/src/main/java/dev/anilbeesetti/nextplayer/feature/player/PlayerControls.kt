@@ -69,6 +69,7 @@ fun PlayerControls(
                     onAudioClick = { onShowOverlay(OverlayView.AUDIO_SELECTOR) },
                     onSubtitleClick = { onShowOverlay(OverlayView.SUBTITLE_SELECTOR) },
                     onPlaylistClick = { onShowOverlay(OverlayView.PLAYLIST) },
+                    onInfoClick = { onShowOverlay(OverlayView.MEDIA_INFO) },
                     onBackClick = onBackClick,
                 )
             }
@@ -76,7 +77,7 @@ fun PlayerControls(
             AnimatedVisibility(
                 visible =
                     controlsVisibilityState.controlsVisible &&
-                        !controlsVisibilityState.controlsLocked,
+                            !controlsVisibilityState.controlsLocked,
                 enter = fadeIn(),
                 exit = fadeOut(),
             ) {
@@ -116,7 +117,7 @@ fun PlayerControls(
             seekGestureState.seekAmount != null -> InfoView(
                 info =
                     "${seekGestureState.seekAmountFormatted}\n" +
-                        "[${seekGestureState.seekToPositionFormated}]",
+                            "[${seekGestureState.seekToPositionFormated}]",
             )
 
             videoZoomAndContentScaleState.isZooming -> InfoView(

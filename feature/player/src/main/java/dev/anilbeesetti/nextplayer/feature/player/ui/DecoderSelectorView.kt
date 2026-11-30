@@ -65,7 +65,7 @@ fun BoxScope.DecoderSelectorView(
             DecoderModeGroup(
                 selectedMode = when (selectedTrackType) {
                     DecoderTrackType.VIDEO -> videoMode
-                    DecoderTrackType.AUDIO -> audioMode
+                    DecoderTrackType.AUDIO -> if (audioMode == DecoderMode.HW_PLUS) DecoderMode.HARDWARE else audioMode
                 },
                 trackType = selectedTrackType,
                 onModeSelected = when (selectedTrackType) {

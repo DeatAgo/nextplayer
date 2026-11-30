@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.util.LruCache
 import androidx.annotation.RequiresApi
+import androidx.core.content.edit
 import dev.anilbeesetti.nextplayer.core.common.di.DiQualifiers
 import dev.anilbeesetti.nextplayer.core.common.extensions.VIDEO_COLLECTION_URI
 import dev.anilbeesetti.nextplayer.core.common.extensions.prettyName
@@ -21,23 +22,66 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.withContext
 import org.koin.core.annotation.Named
 import org.koin.core.annotation.Single
 
 /**
- * [MediaService] implementation that queries the Android MediaStore for video files.
- *
- * This implementation provides a simple, flat view of media:
- * - Videos are fetched recursively from the specified folder path
- * - Folders are derived from video parent directories
+ * Shared whitelist store allowing users to explicitly select which folders appear in Next Player
+ * (instead of excluding folders one by one) and whether audio files are scanned.
+ */
+object MediaFolderWhitelistStore {
+    private const val PREFS_NAME = "nextplayer_media_whitelist_prefs"
+    private const val KEY_WHITELIST_ENABLED = "whitelist_enabled"
+    private const val KEY_ALLOWED_FOLDERS = "allowed_folders"
+    private const val KEY_INCLUDE_AUDIO = "include_audio"
+
+    private val updates = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val changes: Flow<Unit> = updates
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun isWhitelistEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_WHITELIST_ENABLED, false)
+
+    fun setWhitelistEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean(KEY_WHITELIST_ENABLED, enabled) }
+        updates.tryEmit(Unit)
+    }
+
+    fun getAllowedFolders(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_ALLOWED_FOLDERS, emptySet())?.toSet().orEmpty()
+
+    fun setAllowedFolders(context: Context, folders: Set<String>) {
+        prefs(context).edit {
+            putStringSet(KEY_ALLOWED_FOLDERS, folders)
+            putBoolean(KEY_WHITELIST_ENABLED, folders.isNotEmpty())
+        }
+        updates.tryEmit(Unit)
+    }
+
+    fun isIncludeAudioEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_INCLUDE_AUDIO, true)
+
+    fun setIncludeAudioEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean(KEY_INCLUDE_AUDIO, enabled) }
+        updates.tryEmit(Unit)
+    }
+}
+
+/**
+ * [MediaService] implementation that queries the Android MediaStore for video and audio files,
+ * with optional folder whitelisting.
  */
 @Single
 class MediaStoreMediaService(
@@ -52,6 +96,13 @@ class MediaStoreMediaService(
     companion object {
         private const val OBSERVER_DEBOUNCE_MS = 250L
 
+        private val AUDIO_COLLECTION_URI: Uri =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+            } else {
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            }
+
         private val VIDEO_PROJECTION = arrayOf(
             MediaStore.Video.Media._ID,
             MediaStore.Video.Media.DATA,
@@ -63,30 +114,43 @@ class MediaStoreMediaService(
             MediaStore.Video.Media.DATE_MODIFIED,
             MediaStore.Video.Media.DATE_ADDED,
         )
+
+        private val AUDIO_PROJECTION = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DATE_MODIFIED,
+            MediaStore.Audio.Media.DATE_ADDED,
+        )
     }
 
-    /**
-     * A single, shared signal of MediaStore changes.
-     *
-     * One [ContentObserver] is registered for all observers (regardless of folder path),
-     * and bursts of change notifications (common during media scans) are coalesced via
-     * [debounce] so downstream collectors re-query at most once per quiet window.
-     */
     @OptIn(FlowPreview::class)
-    private val mediaChanges: Flow<Unit> = callbackFlow {
-        val observer = object : ContentObserver(null) {
-            override fun onChange(selfChange: Boolean) {
-                trySend(element = Unit)
+    private val mediaChanges: Flow<Unit> = merge(
+        callbackFlow {
+            val observer = object : ContentObserver(null) {
+                override fun onChange(selfChange: Boolean) {
+                    trySend(element = Unit)
+                }
             }
-        }
-        context.contentResolver.registerContentObserver(
-            VIDEO_COLLECTION_URI,
-            true,
-            observer,
-        )
-        trySend(element = Unit)
-        awaitClose { context.contentResolver.unregisterContentObserver(observer) }
-    }
+            context.contentResolver.registerContentObserver(
+                VIDEO_COLLECTION_URI,
+                true,
+                observer,
+            )
+            runCatching {
+                context.contentResolver.registerContentObserver(
+                    AUDIO_COLLECTION_URI,
+                    true,
+                    observer,
+                )
+            }
+            trySend(element = Unit)
+            awaitClose { context.contentResolver.unregisterContentObserver(observer) }
+        },
+        MediaFolderWhitelistStore.changes,
+    )
         .debounce(OBSERVER_DEBOUNCE_MS.milliseconds)
         .shareIn(
             scope = applicationScope,
@@ -111,8 +175,6 @@ class MediaStoreMediaService(
             try {
                 query()
             } catch (e: IllegalArgumentException) {
-                // A volume can disappear before MediaProvider opens it. Handle each
-                // notification separately so observers can recover when storage returns.
                 if (e.message?.startsWith(prefix = "Volume ") == true &&
                     e.message?.endsWith(suffix = " not found") == true
                 ) {
@@ -127,45 +189,66 @@ class MediaStoreMediaService(
 
     override suspend fun fetchFolders(folderPath: String?): List<MediaFolder> =
         withContext(Dispatchers.IO) {
-            val videos = fetchVideos(folderPath = folderPath)
+            val items = fetchVideos(folderPath = folderPath)
+            val itemsByFolder = items.groupBy { File(it.path).parentFile }
 
-            val videosByFolder = videos.groupBy { File(it.path).parentFile }
-
-            return@withContext videosByFolder.mapNotNull { (folder, folderVideos) ->
+            return@withContext itemsByFolder.mapNotNull { (folder, folderItems) ->
                 folder?.let {
                     MediaFolder(
                         path = it.path,
                         name = it.prettyName,
                         dateModified =
-                            folderVideos.maxOfOrNull { video -> video.dateModified } ?: 0L,
-                        totalSize = folderVideos.sumOf { video -> video.size },
-                        totalDuration = folderVideos.sumOf { video -> video.duration },
-                        videosCount = folderVideos.size,
+                            folderItems.maxOfOrNull { item -> item.dateModified } ?: 0L,
+                        totalSize = folderItems.sumOf { item -> item.size },
+                        totalDuration = folderItems.sumOf { item -> item.duration },
+                        videosCount = folderItems.size,
                         foldersCount = 0,
                     )
                 }
             }
         }
 
+    /**
+     * Unfiltered folder discovery used by the "Select Folders" whitelist picker dialog so the
+     * user can see all folders containing video or audio files and check the ones they want.
+     */
+    suspend fun fetchAllUnfilteredFolders(): List<MediaFolder> = withContext(Dispatchers.IO) {
+        val allItems = queryAllMedia(folderPath = null, applyWhitelist = false)
+        val itemsByFolder = allItems.groupBy { File(it.path).parentFile }
+        itemsByFolder.mapNotNull { (folder, folderItems) ->
+            folder?.let {
+                MediaFolder(
+                    path = it.path,
+                    name = it.prettyName,
+                    dateModified = folderItems.maxOfOrNull { item -> item.dateModified } ?: 0L,
+                    totalSize = folderItems.sumOf { item -> item.size },
+                    totalDuration = folderItems.sumOf { item -> item.duration },
+                    videosCount = folderItems.size,
+                    foldersCount = 0,
+                )
+            }
+        }.sortedBy { it.name.lowercase() }
+    }
+
     override suspend fun fetchVideos(folderPath: String?): List<MediaVideo> =
-        withContext(Dispatchers.IO) { queryVideos(folderPath = folderPath) }
+        withContext(Dispatchers.IO) {
+            queryAllMedia(folderPath = folderPath, applyWhitelist = true)
+        }
 
     override suspend fun findVideo(uri: Uri): MediaVideo? = withContext(Dispatchers.IO) {
+        val isAudioUri = uri.toString().contains("/audio/")
         return@withContext try {
             context.contentResolver.query(
                 uri,
-                VIDEO_PROJECTION,
+                if (isAudioUri) AUDIO_PROJECTION else VIDEO_PROJECTION,
                 null,
                 null,
                 null,
             )?.use { cursor ->
                 if (!cursor.moveToFirst()) return@withContext null
-                cursor.toMediaVideo()
+                if (isAudioUri) cursor.toMediaAudio() else cursor.toMediaVideo()
             }
-        } catch (e: Exception) {
-            // uri isn't a MediaStore video uri (e.g. a vault FileProvider uri) and the
-            // provider rejected the MediaStore-specific projection outright. Not finding a
-            // MediaStore row for it is the correct outcome, not a crash.
+        } catch (_: Exception) {
             null
         }
     }
@@ -195,9 +278,6 @@ class MediaStoreMediaService(
         )
     }
 
-    /**
-     * Walks up the directory tree from this file's parent to the root.
-     */
     private fun File.walkUp() = generateSequence(seed = parentFile) { it.parentFile }
 
     @RequiresApi(Build.VERSION_CODES.R)
@@ -226,9 +306,31 @@ class MediaStoreMediaService(
         }
     }
 
+    private fun queryAllMedia(folderPath: String?, applyWhitelist: Boolean): List<MediaVideo> {
+        val videos = queryVideos(folderPath = folderPath)
+        val audios = if (MediaFolderWhitelistStore.isIncludeAudioEnabled(context)) {
+            runCatching { queryAudios(folderPath = folderPath) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val combined = (videos + audios).distinctBy { it.path }
+        if (!applyWhitelist || !MediaFolderWhitelistStore.isWhitelistEnabled(context)) {
+            return combined.sortedBy { it.displayName.lowercase() }
+        }
+
+        val allowedFolders = MediaFolderWhitelistStore.getAllowedFolders(context)
+        if (allowedFolders.isEmpty()) return emptyList()
+
+        return combined.filter { item ->
+            val parent = item.parentPath
+            allowedFolders.any { allowed ->
+                parent == allowed || parent.startsWith("$allowed/")
+            }
+        }.sortedBy { it.displayName.lowercase() }
+    }
+
     private fun queryVideos(folderPath: String?): List<MediaVideo> {
-        // A null folderPath scans every storage volume (e.g. SD cards / USB OTG). For a specific
-        // folder, match it and its descendants, escaping LIKE metacharacters ('%', '_') in the path.
         val selection = if (folderPath == null) {
             null
         } else {
@@ -251,6 +353,37 @@ class MediaStoreMediaService(
         }
     }
 
+    private fun queryAudios(folderPath: String?): List<MediaVideo> {
+        val selectionParts = mutableListOf<String>()
+        val selectionArgs = mutableListOf<String>()
+
+        // Exclude system notifications/ringtones unless they are valid audio tracks
+        selectionParts.add(
+            "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.DURATION} >= 5000)",
+        )
+        if (folderPath != null) {
+            selectionParts.add("${MediaStore.Audio.Media.DATA} LIKE ? ESCAPE '\\'")
+            selectionArgs.add("${folderPath.escapeLike()}/%")
+        }
+
+        val cursor = context.contentResolver.query(
+            AUDIO_COLLECTION_URI,
+            AUDIO_PROJECTION,
+            selectionParts.joinToString(" AND "),
+            selectionArgs.toTypedArray(),
+            "${MediaStore.Audio.Media.DISPLAY_NAME} ASC",
+        ) ?: return emptyList()
+
+        val mediaAudios = mutableListOf<MediaVideo>()
+        cursor.use {
+            while (cursor.moveToNext()) {
+                val audio = cursor.toMediaAudio() ?: continue
+                mediaAudios.add(audio)
+            }
+        }
+        return mediaAudios
+    }
+
     private fun queryVideoCursor(query: () -> Cursor?): List<MediaVideo> {
         val mediaVideos = mutableListOf<MediaVideo>()
         val cursor = checkNotNull(value = query()) {
@@ -265,9 +398,6 @@ class MediaStoreMediaService(
         return mediaVideos
     }
 
-    /**
-     * Escapes SQL LIKE metacharacters so a path is matched literally (used with `ESCAPE '\'`).
-     */
     private fun String.escapeLike(): String = replace(
         oldValue = "\\",
         newValue = "\\\\",
@@ -279,19 +409,6 @@ class MediaStoreMediaService(
         newValue = "\\_",
     )
 
-    /**
-     * Converts the current row to a [MediaVideo], or null if this cursor doesn't actually
-     * expose MediaStore's video columns.
-     *
-     * [findVideo] runs this against whatever content uri it's given, which isn't always a
-     * MediaStore uri - vault playback, for example, passes a [androidx.core.content.FileProvider]
-     * uri whose cursor only ever has DISPLAY_NAME/SIZE columns. Querying MediaStore-specific
-     * columns (DATA, DURATION, etc) against that cursor has no matching column, and
-     * [Cursor.getColumnIndexOrThrow] throws IllegalArgumentException in that case. That
-     * exception was previously unhandled here, which crashed the coroutine awaiting this result
-     * and made vault playback close immediately. Resolving column indices safely up front avoids
-     * that crash and simply reports "not found" for any uri that isn't a MediaStore video uri.
-     */
     private fun Cursor.toMediaVideo(): MediaVideo? {
         val dataIndex =
             getColumnIndex(MediaStore.Video.Media.DATA).takeIf { it >= 0 } ?: return null
@@ -334,8 +451,79 @@ class MediaStoreMediaService(
         ).withMissingMetadata()
     }
 
+    private fun Cursor.toMediaAudio(): MediaVideo? {
+        val dataIndex =
+            getColumnIndex(MediaStore.Audio.Media.DATA).takeIf { it >= 0 } ?: return null
+        val idIndex = getColumnIndex(MediaStore.Audio.Media._ID).takeIf { it >= 0 } ?: return null
+        val displayNameIndex =
+            getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME).takeIf { it >= 0 } ?: return null
+        val durationIndex =
+            getColumnIndex(MediaStore.Audio.Media.DURATION).takeIf { it >= 0 } ?: return null
+        val sizeIndex =
+            getColumnIndex(MediaStore.Audio.Media.SIZE).takeIf { it >= 0 } ?: return null
+        val dateModifiedIndex =
+            getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED).takeIf { it >= 0 } ?: return null
+        val dateAddedIndex =
+            getColumnIndex(MediaStore.Audio.Media.DATE_ADDED).takeIf { it >= 0 } ?: return null
+
+        val path = getString(dataIndex) ?: return null
+        val file = File(path)
+        if (!file.exists()) return null
+        val id = getLong(idIndex)
+        val rawDuration = getLong(durationIndex)
+        val resolvedDuration = if (rawDuration > 0L) {
+            rawDuration
+        } else {
+            probeAudioDuration(
+                ContentUris.withAppendedId(AUDIO_COLLECTION_URI, id),
+                getLong(sizeIndex),
+                getLong(dateModifiedIndex),
+            )
+        }
+        return MediaVideo(
+            id = -id, // Negative ID prevents collisions with video row IDs
+            path = path,
+            title = file.name,
+            parentPath = file.parent ?: "/",
+            uri = ContentUris.withAppendedId(
+                AUDIO_COLLECTION_URI,
+                id,
+            ),
+            displayName = getString(displayNameIndex) ?: file.name,
+            duration = resolvedDuration,
+            width = 0,
+            height = 0,
+            size = getLong(sizeIndex),
+            dateModified = getLong(dateModifiedIndex),
+            dateAdded = getLong(dateAddedIndex),
+        )
+    }
+
+    private fun probeAudioDuration(uri: Uri, size: Long, modified: Long): Long {
+        val key = MetadataKey(uri, size, modified)
+        val cached = synchronized(missingMetadata) { missingMetadata.get(key) }
+        if (cached != null) return cached.duration
+        return try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+                val info = MediaInfoBuilder().from(descriptor).build() ?: return@use 0L
+                try {
+                    val dur = info.duration.coerceAtLeast(0L)
+                    if (dur > 0L) {
+                        synchronized(missingMetadata) {
+                            missingMetadata.put(key, VideoMetadata(dur, 0, 0))
+                        }
+                    }
+                    dur
+                } finally {
+                    info.release()
+                }
+            } ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
     private fun MediaVideo.withMissingMetadata(): MediaVideo {
-        // shortcut: probe on IO; use background indexing if incomplete files slow initial scans.
         if (duration > 0 && width > 0 && height > 0) return this
         val key = MetadataKey(
             uri,

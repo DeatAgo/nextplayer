@@ -5,9 +5,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import androidx.media3.extractor.metadata.Chapter
 import dev.anilbeesetti.nextplayer.core.model.VideoContentScale
+import dev.anilbeesetti.nextplayer.feature.player.MediaInfoUiState
 import dev.anilbeesetti.nextplayer.feature.player.extensions.noRippleClickable
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderMode
 import dev.anilbeesetti.nextplayer.feature.player.state.SubtitleOptionsEvent
@@ -22,6 +25,9 @@ fun BoxScope.OverlayShowView(
     chapters: List<Chapter>,
     currentChapterIndex: Int,
     onChapterSelected: (Chapter) -> Unit,
+    mediaInfoState: MediaInfoUiState = MediaInfoUiState.Idle,
+    mediaInfoPanelSize: Dp = 360.dp,
+    onMediaInfoPanelSizeChange: (Dp) -> Unit = {},
     onDismiss: () -> Unit = {},
     onVideoDecoderModeSelected: (DecoderMode) -> Unit = {},
     onAudioDecoderModeSelected: (DecoderMode) -> Unit = {},
@@ -88,6 +94,13 @@ fun BoxScope.OverlayShowView(
         currentChapterIndex = currentChapterIndex,
         onChapterSelected = onChapterSelected,
     )
+
+    MediaInfoView(
+        show = overlayView == OverlayView.MEDIA_INFO,
+        mediaInfoState = mediaInfoState,
+        panelSize = mediaInfoPanelSize,
+        onPanelSizeChange = onMediaInfoPanelSizeChange,
+    )
 }
 
 val Configuration.isPortrait: Boolean
@@ -101,4 +114,5 @@ enum class OverlayView {
     VIDEO_CONTENT_SCALE,
     PLAYLIST,
     CHAPTERS,
+    MEDIA_INFO,
 }

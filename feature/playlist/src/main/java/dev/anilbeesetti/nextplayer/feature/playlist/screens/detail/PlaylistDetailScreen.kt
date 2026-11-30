@@ -1,5 +1,10 @@
 package dev.anilbeesetti.nextplayer.feature.playlist.screens.detail
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -8,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,12 +27,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -67,6 +75,8 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.request.bitmapConfig
 import coil3.request.crossfade
 import dev.anilbeesetti.nextplayer.core.common.extensions.isTelevision
 import dev.anilbeesetti.nextplayer.core.model.Playlist
@@ -74,20 +84,91 @@ import dev.anilbeesetti.nextplayer.core.model.PlaylistItem
 import dev.anilbeesetti.nextplayer.core.model.PlaylistType
 import dev.anilbeesetti.nextplayer.core.ui.R
 import dev.anilbeesetti.nextplayer.core.ui.base.DataState
+import dev.anilbeesetti.nextplayer.core.ui.components.BindTopLevelFab
+import dev.anilbeesetti.nextplayer.core.ui.components.LocalNavigationBottomPadding
 import dev.anilbeesetti.nextplayer.core.ui.components.NextDialog
 import dev.anilbeesetti.nextplayer.core.ui.components.NextOutlinedTextField
 import dev.anilbeesetti.nextplayer.core.ui.components.NextSegmentedListItem
 import dev.anilbeesetti.nextplayer.core.ui.components.NextTopAppBar
+import dev.anilbeesetti.nextplayer.core.ui.components.TopLevelFabKey
 import dev.anilbeesetti.nextplayer.core.ui.components.rememberTvListFocusRequester
 import dev.anilbeesetti.nextplayer.core.ui.components.tvFocusRing
 import dev.anilbeesetti.nextplayer.core.ui.components.tvListFocus
 import dev.anilbeesetti.nextplayer.core.ui.designsystem.NextIcons
 import dev.anilbeesetti.nextplayer.core.ui.extensions.copy
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+
+private val playlistAudioCoverBytesCache = LruCache<String, ByteArray>(120)
+private val playlistNoCoverCache = LruCache<String, Boolean>(400)
+private val playlistCoverSemaphore = Semaphore(2)
+
+private fun isAudioPlaylistItem(item: PlaylistItem): Boolean {
+    val v = item.video
+    if (v != null && v.width == 0 && v.height == 0) return true
+    val target = (v?.uriString ?: item.uri).lowercase()
+    if (target.contains("/audio/")) return true
+    val ext = target.substringAfterLast('.', "")
+    return ext in setOf("opus", "m4a", "mp3", "flac", "ogg", "wav", "aac", "wma", "alac")
+}
+
+private fun extractPlaylistAudioCoverBytes(context: Context, uriString: String): ByteArray? {
+    playlistAudioCoverBytesCache.get(uriString)?.let { return it }
+    if (playlistNoCoverCache.get(uriString) == true) return null
+
+    val retriever = MediaMetadataRetriever()
+    return try {
+        val uri = uriString.toUri()
+        val scheme = uri.scheme?.lowercase()
+        var set = false
+        if (scheme == null || scheme == "file") {
+            val path = uri.path ?: uriString
+            if (File(path).exists()) {
+                retriever.setDataSource(path)
+                set = true
+            }
+        }
+        if (!set) {
+            val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+            if (pfd != null) {
+                pfd.use { retriever.setDataSource(it.fileDescriptor) }
+                set = true
+            }
+        }
+        if (!set) {
+            retriever.setDataSource(context, uri)
+        }
+
+        val bytes = retriever.embeddedPicture
+        if (bytes == null || bytes.isEmpty()) {
+            playlistNoCoverCache.put(uriString, true)
+            return null
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            playlistNoCoverCache.put(uriString, true)
+            return null
+        }
+
+        playlistAudioCoverBytesCache.put(uriString, bytes)
+        bytes
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
 
 @Composable
 fun PlaylistDetailScreen(viewModel: PlaylistDetailViewModel) {
@@ -112,14 +193,28 @@ internal fun PlaylistDetailScreenContent(
         ?.toUri()
         ?: videoUris.firstOrNull()
     val isReordering = state.isReordering &&
-        playlist?.type == PlaylistType.LOCAL &&
-        !isTv
+            playlist?.type == PlaylistType.LOCAL &&
+            !isTv
     val searchFocusRequester = remember { FocusRequester() }
     val contentFocusRequester = rememberTvListFocusRequester()
     val keyboardController = LocalSoftwareKeyboardController.current
     val exitSearch: () -> Unit = {
         onAction(PlaylistDetailUiAction.OnCloseSearchClick)
         keyboardController?.hide()
+    }
+
+    val detailFabKey = remember { "detail_fab:${java.util.UUID.randomUUID()}" }
+    val showPlayFab = !state.isSearching && !isReordering && playbackStartUri != null
+    if (showPlayFab) {
+        BindTopLevelFab(
+            key = detailFabKey,
+            icon = NextIcons.Play,
+            onClick = {
+                onAction(
+                    PlaylistDetailUiAction.OnPlay(startUri = playbackStartUri),
+                )
+            },
+        )
     }
 
     LaunchedEffect(state.isSearching) {
@@ -139,6 +234,7 @@ internal fun PlaylistDetailScreenContent(
     )
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0.dp),
         topBar = {
             NextTopAppBar(
                 title = {
@@ -252,7 +348,7 @@ internal fun PlaylistDetailScreenContent(
                                 IconButton(
                                     onClick = { onAction(PlaylistDetailUiAction.OnReorderClick) },
                                     enabled = videoUris.size > 1 &&
-                                        !state.updateActionState.isRunning,
+                                            !state.updateActionState.isRunning,
                                     modifier = Modifier.tvFocusRing(),
                                 ) {
                                     Icon(
@@ -267,26 +363,6 @@ internal fun PlaylistDetailScreenContent(
                     }
                 },
             )
-        },
-        floatingActionButton = {
-            if (!state.isSearching && !isReordering && playbackStartUri != null) {
-                FloatingActionButton(
-                    onClick = {
-                        onAction(
-                            PlaylistDetailUiAction.OnPlay(startUri = playbackStartUri),
-                        )
-                    },
-                    modifier = Modifier
-                        .tvFocusRing(shape = MaterialTheme.shapes.large)
-                        .focusProperties { if (isTv) up = contentFocusRequester },
-                    shape = MaterialTheme.shapes.large,
-                ) {
-                    Icon(
-                        imageVector = NextIcons.Play,
-                        contentDescription = stringResource(R.string.play),
-                    )
-                }
-            }
         },
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) { scaffoldPadding ->
@@ -323,9 +399,7 @@ internal fun PlaylistDetailScreenContent(
                             isTv = isTv,
                             isReordering = isReordering,
                             searchQuery = state.searchQuery,
-                            showPlayFab = !state.isSearching &&
-                                !isReordering &&
-                                playbackStartUri != null,
+                            showPlayFab = showPlayFab,
                             actionsEnabled = !state.updateActionState.isRunning,
                             scaffoldPadding = scaffoldPadding,
                             onAction = onAction,
@@ -368,6 +442,7 @@ private fun PlaylistDetailContent(
     onAction: (PlaylistDetailUiAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val navBottomPadding = LocalNavigationBottomPadding.current
     var displayedItems by remember { mutableStateOf(playlist.items) }
     var isDragging by remember { mutableStateOf(value = false) }
     val listState = rememberLazyListState()
@@ -385,10 +460,10 @@ private fun PlaylistDetailContent(
                     other = query,
                     ignoreCase = true,
                 ) ||
-                    item.supportingText.contains(
-                        other = query,
-                        ignoreCase = true,
-                    )
+                        item.supportingText.contains(
+                            other = query,
+                            ignoreCase = true,
+                        )
             }
         }
     }
@@ -440,7 +515,8 @@ private fun PlaylistDetailContent(
                         top = 8.dp,
                         end = 8.dp,
                         bottom = scaffoldPadding.calculateBottomPadding() +
-                            if (showPlayFab) 96.dp else 16.dp,
+                                navBottomPadding +
+                                if (showPlayFab) 96.dp else 16.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
@@ -581,6 +657,37 @@ private fun PlaylistVideoRow(
     val rowFocusRequester = remember { FocusRequester() }
     val overflowFocusRequester = remember { FocusRequester() }
 
+    val mediaUriString = item.video?.uriString ?: item.uri
+    val isAudio = remember(item.uri, item.video) { isAudioPlaylistItem(item) }
+    val cachedBytes = remember(mediaUriString) {
+        if (isAudio) playlistAudioCoverBytesCache.get(mediaUriString) else null
+    }
+    val audioCoverBytes by produceState<ByteArray?>(
+        initialValue = cachedBytes,
+        key1 = mediaUriString,
+        key2 = isAudio,
+        key3 = item.tvgLogo,
+    ) {
+        if (!isAudio || item.tvgLogo != null) {
+            value = null
+            return@produceState
+        }
+        playlistAudioCoverBytesCache.get(mediaUriString)?.let {
+            value = it
+            return@produceState
+        }
+        if (playlistNoCoverCache.get(mediaUriString) == true) {
+            value = null
+            return@produceState
+        }
+        delay(60L)
+        value = playlistCoverSemaphore.withPermit {
+            withContext(Dispatchers.IO) {
+                extractPlaylistAudioCoverBytes(context, mediaUriString)
+            }
+        }
+    }
+
     NextSegmentedListItem(
         modifier = modifier
             .fillMaxWidth()
@@ -616,26 +723,36 @@ private fun PlaylistVideoRow(
                         .background(MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)),
                 ) {
                     Icon(
-                        imageVector = NextIcons.Video,
+                        imageVector = if (isAudio) Icons.Rounded.MusicNote else NextIcons.Video,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.surfaceColorAtElevation(100.dp),
                         modifier = Modifier
                             .align(Alignment.Center)
                             .fillMaxSize(fraction = 0.5f),
                     )
-                    AsyncImage(
-                        model = ImageRequest.Builder(context = context)
-                            .data(data = item.tvgLogo ?: item.video?.uriString ?: item.uri)
-                            .crossfade(enable = true)
-                            .build(),
-                        contentDescription = null,
-                        contentScale = if (item.video != null) {
-                            ContentScale.Crop
-                        } else {
-                            ContentScale.Fit
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    val thumbnailData: Any? = if (isAudio && item.tvgLogo == null) {
+                        audioCoverBytes
+                    } else {
+                        item.tvgLogo ?: mediaUriString
+                    }
+                    if (thumbnailData != null) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context = context)
+                                .data(data = thumbnailData)
+                                .memoryCacheKey("playlist_thumb_$mediaUriString")
+                                .bitmapConfig(Bitmap.Config.ARGB_8888)
+                                .allowHardware(true)
+                                .crossfade(enable = true)
+                                .build(),
+                            contentDescription = null,
+                            contentScale = if (isAudio || item.video != null) {
+                                ContentScale.Crop
+                            } else {
+                                ContentScale.Fit
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
         },

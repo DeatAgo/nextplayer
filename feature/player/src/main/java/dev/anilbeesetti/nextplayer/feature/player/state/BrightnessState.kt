@@ -1,6 +1,7 @@
 package dev.anilbeesetti.nextplayer.feature.player.state
 
 import android.view.WindowManager
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -20,8 +21,8 @@ import dev.anilbeesetti.nextplayer.feature.player.extensions.currentBrightness
 
 @Composable
 fun rememberBrightnessState(): BrightnessState {
-    val activity = LocalActivity.current
-    val brightnessState = remember { BrightnessState(activity = activity as PlayerActivity) }
+    val activity = LocalActivity.current as ComponentActivity
+    val brightnessState = remember(activity) { BrightnessState(activity = activity) }
     DisposableEffect(key1 = activity) {
         brightnessState.handleListeners(disposableEffectScope = this)
     }
@@ -29,7 +30,7 @@ fun rememberBrightnessState(): BrightnessState {
 }
 
 @Stable
-class BrightnessState(private val activity: PlayerActivity) {
+class BrightnessState(private val activity: ComponentActivity) {
     val maxBrightness: Float = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL
     var currentBrightness: Float by mutableFloatStateOf(activity.currentBrightness)
         private set
@@ -99,16 +100,22 @@ class BrightnessState(private val activity: PlayerActivity) {
             val pictureInPictureModeChangedListener = Consumer<PictureInPictureModeChangedInfo> {
                 updatePictureInPictureMode(it.isInPictureInPictureMode)
             }
-            activity.addOnWindowAttributesChangedListener(
-                listener = windowAttributesChangedListener,
-            )
+            if (activity is PlayerActivity) {
+                activity.addOnWindowAttributesChangedListener(
+                    listener = windowAttributesChangedListener,
+                )
+            }
             activity.addOnPictureInPictureModeChangedListener(pictureInPictureModeChangedListener)
             updatePictureInPictureMode(activity.isInPictureInPictureMode)
 
             onDispose {
-                activity.removeOnWindowAttributesChangedListener(
-                    listener = windowAttributesChangedListener,
-                )
+                if (activity is PlayerActivity) {
+                    activity.removeOnWindowAttributesChangedListener(
+                        listener = windowAttributesChangedListener,
+                    )
+                } else {
+                    setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+                }
                 activity.removeOnPictureInPictureModeChangedListener(
                     pictureInPictureModeChangedListener,
                 )
