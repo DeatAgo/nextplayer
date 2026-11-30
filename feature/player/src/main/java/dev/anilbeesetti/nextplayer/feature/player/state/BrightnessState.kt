@@ -70,6 +70,10 @@ class BrightnessState(private val activity: ComponentActivity) {
         val windowAttributes = activity.window.attributes
         windowAttributes.screenBrightness = brightness
         activity.window.attributes = windowAttributes
+        if (!isInPictureInPictureMode) {
+            currentBrightness = activity.currentBrightness
+            brightnessPercentage = activity.brightnessPercentage
+        }
     }
 
     private fun updatePictureInPictureMode(isInPictureInPictureMode: Boolean) {

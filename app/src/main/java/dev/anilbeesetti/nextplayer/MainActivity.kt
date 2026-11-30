@@ -69,6 +69,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
@@ -205,8 +206,15 @@ class MainActivity : FragmentActivity() {
         isInPictureInPicture = isInPictureInPictureMode
         if (!isInPictureInPictureMode) {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            WindowCompat.getInsetsController(window, window.decorView).systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+            if (InAppPlaybackManager.activeRequest != null) {
+                insetsController.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                insetsController.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                insetsController.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            }
             if (isPrimedLandscapeFromSensor && InAppPlaybackManager.activeRequest != null) {
                 orientationEventListener?.enable()
             }
