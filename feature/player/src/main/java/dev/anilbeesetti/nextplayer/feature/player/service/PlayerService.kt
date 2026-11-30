@@ -239,8 +239,6 @@ class PlayerService : MediaSessionService() {
             )
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) return
             pendingHwAudioToastCheck = false
-            activeVideoCodecName = null
-            activeAudioCodecName = null
             val sourceReload =
                 mediaItem?.mediaId == pendingSourceReloadId && pendingSourceReloadId != null
             if (sourceReload) pendingSourceReloadId = null
@@ -390,6 +388,7 @@ class PlayerService : MediaSessionService() {
 
         override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) {
             super.onTrackSelectionParametersChanged(parameters)
+            publishDecoderState()
             val player = mediaSession?.player ?: return
             val currentMediaItem = player.currentMediaItem ?: return
 
@@ -530,6 +529,14 @@ class PlayerService : MediaSessionService() {
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
+            if (events.containsAny(
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_TRACKS_CHANGED,
+                    Player.EVENT_PLAYBACK_STATE_CHANGED,
+                )
+            ) {
+                publishDecoderState()
+            }
             // Consecutive items can reuse the renderer without another first-frame callback.
             if (player.playbackState != Player.STATE_READY ||
                 !events.containsAny(
@@ -1287,7 +1294,28 @@ class PlayerService : MediaSessionService() {
 
     private fun String?.isSoftwareMediaCodec(): Boolean {
         val name = this?.lowercase(Locale.ROOT) ?: return false
-        return name.startsWith("c2.android.") || name.startsWith("omx.google.")
+        return name.startsWith("c2.android.") ||
+                name.startsWith("c2.google.") ||
+                name.startsWith("omx.google.")
+    }
+
+    private fun hasHardwareVideoDecoderForCurrentTrack(): Boolean {
+        val player = mediaSession?.player ?: return true
+        val videoFormat = player.currentTracks.groups
+            .firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+            ?.mediaTrackGroup
+            ?.getFormat(0)
+            ?: return true
+        val mimeType = videoFormat.sampleMimeType ?: return true
+        return runCatching {
+            val codecList = android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS)
+            codecList.codecInfos.any { info ->
+                !info.isEncoder &&
+                        info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) } &&
+                        !info.name.isSoftwareMediaCodec() &&
+                        (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q || !info.isSoftwareOnly)
+            }
+        }.getOrDefault(true)
     }
 
     private fun publishDecoderState() {
@@ -1300,6 +1328,7 @@ class PlayerService : MediaSessionService() {
                 session.player.currentMediaItem?.usesFfmpegExtractor == true -> DecoderMode.HW_PLUS
                 activeVideoCodecName.isSoftwareMediaCodec() -> DecoderMode.HW_PLUS
                 activeVideoCodecName == null && requestedVideoMode == DecoderMode.HW_PLUS -> DecoderMode.HW_PLUS
+                activeVideoCodecName == null && !hasHardwareVideoDecoderForCurrentTrack() -> DecoderMode.HW_PLUS
                 else -> mode
             }
         }
@@ -1398,14 +1427,18 @@ class PlayerService : MediaSessionService() {
 
         when (trackType) {
             DecoderTrackType.VIDEO -> {
-                activeVideoCodecName = null
+                if (mode != DecoderMode.AUTO) {
+                    activeVideoCodecName = null
+                }
                 decoderManager.selectVideoDecoder(
                     mode = mode.systemDecoderMode,
                 )
             }
 
             DecoderTrackType.AUDIO -> {
-                activeAudioCodecName = null
+                if (mode != DecoderMode.AUTO) {
+                    activeAudioCodecName = null
+                }
                 decoderManager.selectAudioDecoder(
                     mode = mode.systemDecoderMode,
                 )

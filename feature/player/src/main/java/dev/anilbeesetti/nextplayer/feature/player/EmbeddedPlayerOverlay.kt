@@ -364,6 +364,11 @@ fun EmbeddedPlayerOverlay(
         mediaController = controller
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                viewModel.onAction(
+                    PlayerAction.UpdateDecoderServiceState(
+                        controller.sessionExtras.decoderServiceState(),
+                    ),
+                )
                 val uri = mediaItem?.localConfiguration?.uri
                 activeMediaUri = uri
                 activeMediaTitle = mediaItem?.mediaMetadata?.title?.toString()
@@ -380,6 +385,11 @@ fun EmbeddedPlayerOverlay(
             }
 
             override fun onTracksChanged(tracks: Tracks) {
+                viewModel.onAction(
+                    PlayerAction.UpdateDecoderServiceState(
+                        controller.sessionExtras.decoderServiceState(),
+                    ),
+                )
                 if (tracks.groups.isEmpty()) return
                 val hasVideoTrack = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 }
                 if (hasVideoTrack) {
