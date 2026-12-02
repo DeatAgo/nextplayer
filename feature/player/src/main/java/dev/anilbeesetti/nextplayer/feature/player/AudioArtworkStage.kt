@@ -211,9 +211,16 @@ data class ParsedLyrics(
 )
 
 private val LRC_TIMESTAMP_REGEX = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
+private val MOJIBAKE_LATIN1_RUN_REGEX = Regex("""[\u0080-\u00BF]{2,}|[\u0080-\u00FF]{4,}""")
 
 private fun String?.takeIfEmbeddedTag(fallbackTitle: String): String? {
     val clean = this?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    if (clean.any { it == '\uFFFD' || it == '\u0000' || (it.code < 0x20 && !it.isWhitespace()) }) {
+        return null
+    }
+    if (MOJIBAKE_LATIN1_RUN_REGEX.containsMatchIn(clean)) {
+        return null
+    }
     val rawName = fallbackTitle.substringBeforeLast('.')
     if (clean.equals(fallbackTitle, ignoreCase = true) || clean.equals(rawName, ignoreCase = true)) {
         return null
