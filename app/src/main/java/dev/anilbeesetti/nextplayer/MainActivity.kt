@@ -10,7 +10,9 @@ import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -20,7 +22,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.background
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -36,12 +38,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +53,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +61,6 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -66,6 +68,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
@@ -78,8 +81,6 @@ import androidx.navigation3.runtime.NavEntryDecorator
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
-import androidx.window.core.layout.WindowSizeClass
-import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import dev.anilbeesetti.nextplayer.core.common.extensions.isTelevision
 import dev.anilbeesetti.nextplayer.core.common.service.system.SystemService
 import dev.anilbeesetti.nextplayer.core.media.services.MediaOperationsService
@@ -89,6 +90,7 @@ import dev.anilbeesetti.nextplayer.core.ui.components.LocalTopLevelBottomBarVisi
 import dev.anilbeesetti.nextplayer.core.ui.components.LocalTopLevelFabSetter
 import dev.anilbeesetti.nextplayer.core.ui.components.TopLevelFabState
 import dev.anilbeesetti.nextplayer.core.ui.components.thenIf
+import dev.anilbeesetti.nextplayer.core.ui.components.tvFocusRing
 import dev.anilbeesetti.nextplayer.core.ui.theme.NextPlayerTheme
 import dev.anilbeesetti.nextplayer.feature.player.BackgroundMiniPlayerHost
 import dev.anilbeesetti.nextplayer.feature.player.EmbeddedPlayerOverlay
@@ -106,7 +108,6 @@ import dev.anilbeesetti.nextplayer.navigation.openPlaylist
 import dev.anilbeesetti.nextplayer.navigation.playlistNavGraph
 import dev.anilbeesetti.nextplayer.navigation.rememberTopLevelNavState
 import dev.anilbeesetti.nextplayer.navigation.settingsNavGraph
-import kotlinx.coroutines.delay
 import org.koin.android.ext.android.inject
 import org.koin.androidx.viewmodel.ext.android.viewModel
 
@@ -223,7 +224,6 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    @OptIn(ExperimentalPermissionsApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         splashScreen.setKeepOnScreenCondition {
@@ -282,7 +282,7 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle(
-                initialValue = viewModel.state.value,
+                initialValue = MainActivityUiState.Loading,
             )
             val shouldUseDarkTheme = shouldUseDarkTheme(state = state)
 
@@ -309,38 +309,15 @@ class MainActivity : FragmentActivity() {
                 }
 
                 val activePlaybackRequest = InAppPlaybackManager.activeRequest
-                val currentOrientation = LocalConfiguration.current.orientation
-                var exitPortraitTimedOut by remember(activePlaybackRequest == null) {
-                    mutableStateOf(false)
-                }
 
                 LaunchedEffect(activePlaybackRequest != null) {
                     if (activePlaybackRequest == null) {
                         lastPlayerLandscape = false
                         isPrimedLandscapeFromSensor = false
                         orientationEventListener?.disable()
-                        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    } else {
-                        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                     }
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 }
-
-                LaunchedEffect(activePlaybackRequest == null, currentOrientation) {
-                    if (activePlaybackRequest == null &&
-                        currentOrientation == Configuration.ORIENTATION_LANDSCAPE
-                    ) {
-                        delay(450)
-                        exitPortraitTimedOut = true
-                    } else {
-                        exitPortraitTimedOut = false
-                    }
-                }
-
-                val isTransitioningToPortrait =
-                    activePlaybackRequest == null &&
-                            !isInPictureInPicture &&
-                            currentOrientation == Configuration.ORIENTATION_LANDSCAPE &&
-                            !exitPortraitTimedOut
 
                 val navState = rememberTopLevelNavState()
 
@@ -353,8 +330,7 @@ class MainActivity : FragmentActivity() {
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     val suppressBackgroundLayout =
-                        (isInPictureInPicture && activePlaybackRequest != null) ||
-                                isTransitioningToPortrait
+                        isInPictureInPicture && activePlaybackRequest != null
                     Surface(
                         modifier = Modifier
                             .fillMaxSize()
@@ -410,7 +386,7 @@ class MainActivity : FragmentActivity() {
                                 navState,
                                 railPadding,
                             ) {
-                                NavEntryDecorator<NavKey> { entry ->
+                                NavEntryDecorator { entry ->
                                     Box(
                                         navState.navigationTransitionModifier(entry).thenIf(
                                             navState.topLevelContentKeys.contains(entry.contentKey),
@@ -468,14 +444,6 @@ class MainActivity : FragmentActivity() {
                         }
                     }
 
-                    if (isTransitioningToPortrait) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(ComposeColor.Black),
-                        )
-                    }
-
                     activePlaybackRequest?.let { playbackRequest ->
                         EmbeddedPlayerOverlay(
                             request = playbackRequest,
@@ -496,20 +464,30 @@ fun NavigationLayout(
     fabStates: SnapshotStateMap<String, TopLevelFabState>,
     showBottomBar: Boolean,
     isInPictureInPicture: Boolean = false,
-    windowSizeClass: WindowSizeClass = currentWindowAdaptiveInfoV2().windowSizeClass,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val isTv = context.isTelevision
     val density = LocalDensity.current
     var railWidth by remember(density) { mutableStateOf(0.dp) }
     var miniPlayerHeight by remember(density) { mutableStateOf(0.dp) }
     val contentFocusRequester = remember { FocusRequester() }
     val fabFocusRequester = remember { FocusRequester() }
-    val showNavRail = false
+    val isLandscapeWindow = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+            configuration.screenWidthDp > configuration.screenHeightDp
+    val showNavRail = isTv ||
+            configuration.screenWidthDp >= 600 ||
+            isLandscapeWindow
     val showNavigation =
         state.currentStack.lastOrNull()?.let { state.topLevelContentKeys.contains(element = it) } ==
                 true
+    LaunchedEffect(showNavRail, showNavigation) {
+        if (!showNavRail || !showNavigation) {
+            railWidth = 0.dp
+        }
+    }
+    val effectiveRailWidth = if (showNavRail && showNavigation) railWidth else 0.dp
     val selectedFabState = state.destinations[state.selectedIndex].fabKey?.let(
         block = fabStates::get,
     )
@@ -519,8 +497,14 @@ fun NavigationLayout(
     val detailFabState = fabStates.entries
         .lastOrNull { it.key.startsWith("detail_fab:") }
         ?.value
-    val isNavBarVisible = showNavigation && showBottomBar
-    val showDetailFab = !showNavigation && showBottomBar && detailFabState != null
+    val isNavBarVisible = showNavigation && !showNavRail && showBottomBar
+    val isolatedFabState = when {
+        !showBottomBar -> null
+        !showNavigation -> detailFabState
+        showNavRail -> selectedFabState
+        else -> null
+    }
+    val showIsolatedFab = isolatedFabState != null
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -549,7 +533,7 @@ fun NavigationLayout(
                         ) {
                             BackgroundMiniPlayerHost(
                                 applyNavigationBarPadding = true,
-                                startPadding = if (showNavRail && showNavigation) railWidth else 0.dp,
+                                startPadding = effectiveRailWidth,
                             )
                         }
                     } else {
@@ -569,7 +553,7 @@ fun NavigationLayout(
                                     onExit = {
                                         if (requestedFocusDirection == FocusDirection.Down &&
                                             showBottomBar &&
-                                            (displayedFabState != null || detailFabState != null)
+                                            (displayedFabState != null || isolatedFabState != null)
                                         ) {
                                             fabFocusRequester.requestFocus()
                                         }
@@ -580,7 +564,7 @@ fun NavigationLayout(
                 ) {
                     content(
                         PaddingValues(
-                            start = if (showNavRail) railWidth else 0.dp,
+                            start = effectiveRailWidth,
                             bottom = it.calculateBottomPadding(),
                         ),
                     )
@@ -589,9 +573,10 @@ fun NavigationLayout(
         )
 
         AnimatedVisibility(
-            visible = showDetailFab,
+            visible = showIsolatedFab,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
                 .padding(
                     end = 16.dp,
                     bottom = if (miniPlayerHeight > 0.dp) miniPlayerHeight + 16.dp else 16.dp,
@@ -604,20 +589,55 @@ fun NavigationLayout(
             exit = fadeOut(animationSpec = tween(durationMillis = 90)) +
                     scaleOut(targetScale = 0.9f, animationSpec = tween(durationMillis = 90)),
         ) {
-            detailFabState?.let { fab ->
+            isolatedFabState?.let { fab ->
                 FloatingActionButton(
                     onClick = fab.onClick,
                     modifier = Modifier
+                        .testTag(tag = "top_level_fab")
                         .focusRequester(fabFocusRequester)
+                        .tvFocusRing(shape = MaterialTheme.shapes.large)
                         .focusProperties {
-                            if (isTv) up = contentFocusRequester
+                            if (isTv) {
+                                up = fab.upFocusRequester.takeUnless { it == FocusRequester.Default }
+                                    ?: contentFocusRequester
+                            }
                         },
                     shape = MaterialTheme.shapes.large,
                 ) {
-                    Icon(
-                        imageVector = fab.icon,
-                        contentDescription = null,
-                    )
+                    AnimatedContent(
+                        targetState = fab,
+                        transitionSpec = {
+                            fadeIn(
+                                animationSpec = tween(
+                                    durationMillis = 200,
+                                    easing = FastOutSlowInEasing,
+                                ),
+                            ) + scaleIn(
+                                animationSpec = tween(
+                                    durationMillis = 200,
+                                    easing = FastOutSlowInEasing,
+                                ),
+                                initialScale = 0.25f,
+                            ) togetherWith fadeOut(
+                                animationSpec = tween(
+                                    durationMillis = 200,
+                                    easing = FastOutSlowInEasing,
+                                ),
+                            ) + scaleOut(
+                                animationSpec = tween(
+                                    durationMillis = 200,
+                                    easing = FastOutSlowInEasing,
+                                ),
+                                targetScale = 0.25f,
+                            )
+                        },
+                        label = "fab_icon_swap",
+                    ) { currentFab ->
+                        Icon(
+                            imageVector = currentFab.icon,
+                            contentDescription = null,
+                        )
+                    }
                 }
             }
         }

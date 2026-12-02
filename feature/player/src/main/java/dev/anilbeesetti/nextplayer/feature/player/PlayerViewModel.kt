@@ -153,70 +153,21 @@ class PlayerViewModel(
             ?: context.getPath(uri = uri)
             ?: uriString
         val localFile = resolvedPath.takeIf { it.startsWith("/") }?.let(::File)
-        val fileSizeBytes = mediaInfo.video.size.takeIf { it > 0L }
-            ?: localFile?.takeIf { it.exists() }?.length()
-            ?: 0L
-        val formattedSize = mediaInfo.video.formattedFileSize.takeIf { it.isNotBlank() }
-            ?: if (fileSizeBytes > 0L) Utils.formatFileSize(fileSizeBytes) else ""
-
-        var overallBitrateBps: Long? = null
-        var titleTag: String? = null
-        var performerTag: String? = null
-        var genreTag: String? = null
-        var recordedDateTag: String? = null
-        var retrieverBitsPerSample: Int? = null
-
-        val retriever = MediaMetadataRetriever()
-        try {
-            val initialized = when {
-                localFile != null && localFile.exists() && localFile.canRead() ->
-                    runCatching { retriever.setDataSource(localFile.absolutePath) }.isSuccess
-                else -> false
-            } || runCatching { retriever.setDataSource(context, uri) }.isSuccess ||
-                    runCatching {
-                        context.contentResolver.openFileDescriptor(uri, "r")?.use {
-                            retriever.setDataSource(it.fileDescriptor)
-                        }
-                    }.isSuccess
-
-            if (initialized) {
-                overallBitrateBps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
-                    ?.toLongOrNull()
-                titleTag = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-                    ?.trim()?.takeIf { it.isNotEmpty() }
-                performerTag = (
-                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-                            ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
-                            ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_AUTHOR)
-                        )?.trim()?.takeIf { it.isNotEmpty() }
-                genreTag = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)
-                    ?.trim()?.takeIf { it.isNotEmpty() }
-                recordedDateTag = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
-                    ?.trim()?.takeIf { it.isNotEmpty() }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    retrieverBitsPerSample = retriever
-                        .extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)
-                        ?.toIntOrNull()
-                        ?.takeIf { it > 0 }
-                }
-            }
-        } catch (_: Exception) {
-            // Ignore retriever failures on unsupported network/custom URIs
-        } finally {
-            runCatching { retriever.release() }
-        }
-
         val durationMs = mediaInfo.video.duration
-        if ((overallBitrateBps == null || overallBitrateBps <= 0L) &&
-            fileSizeBytes > 0L &&
-            durationMs > 0L
-        ) {
-            overallBitrateBps = (fileSizeBytes * 8_000L) / durationMs
-        }
-
-        val containerTags = extractContainerTags(uri = uri, localFile = localFile)
 
         val videoStream = mediaInfo.videoStream
+        val scanned = MediaMetadataExtractor.scan(
+            context = context,
+            uri = uri,
+            knownPath = resolvedPath,
+            knownSizeBytes = mediaInfo.video.size,
+            knownDurationMs = durationMs,
+            knownContainerFormat = mediaInfo.video.format,
+            knownVideoCodec = videoStream?.codecName,
+            knownVideoLanguage = videoStream?.language,
+            knownFirstAudioLanguage = mediaInfo.audioStreams.firstOrNull()?.language,
+        )
+
         val aspectRatio = if (videoStream != null && videoStream.frameWidth > 0 && videoStream.frameHeight > 0) {
             formatDisplayAspectRatio(videoStream.frameWidth, videoStream.frameHeight)
         } else {
@@ -233,41 +184,59 @@ class PlayerViewModel(
         val audioDetails = mediaInfo.audioStreams.mapIndexed { index, stream ->
             val bitDepth = inferBitDepth(
                 sampleFormat = stream.sampleFormat,
-                fallbackBits = if (index == 0) retrieverBitsPerSample else null,
+                fallbackBits = if (index == 0) scanned.retrieverBitsPerSample else null,
             )
             val effectiveBitRate = stream.bitRate.takeIf { it > 0L }
                 ?: computedAudioBitrates[index]
                 ?: 0L
+            val codecUpper = stream.codecName.uppercase(Locale.ROOT)
+            val formatDisplay = if (index == 0 && !scanned.retrieverMimeType.isNullOrBlank()) {
+                scanned.retrieverMimeType
+            } else {
+                codecUpper
+            }
             AudioTrackDetails(
                 index = index + 1,
                 title = stream.title,
-                format = stream.codecName.uppercase(Locale.ROOT),
-                samplingRate = stream.sampleRate.takeIf { it > 0 }?.let { "$it Hz" },
+                format = formatDisplay,
+                codec = codecUpper.takeIf { it.isNotBlank() },
+                samplingRate = stream.sampleRate.takeIf { it > 0 }?.let { "$it Hz" }
+                    ?: if (index == 0) scanned.retrieverSampleRateHz?.let { "$it Hz" } else null,
                 bitDepth = bitDepth,
                 bitRate = Utils.formatBitrate(effectiveBitRate),
                 channels = stream.channelLayout?.takeIf { it.isNotBlank() }
                     ?: stream.channels.takeIf { it > 0 }?.toString(),
-                language = Utils.formatLanguage(stream.language),
+                language = Utils.formatLanguage(stream.language)
+                    ?: if (index == 0) scanned.audioLanguage else null,
             )
         }
 
         PlayerMediaDetails(
             mediaInfo = mediaInfo,
-            completeName = resolvedPath,
-            fileSize = formattedSize.takeIf { it.isNotBlank() },
+            completeName = scanned.completeName,
+            fileSize = scanned.fileSize ?: mediaInfo.video.formattedFileSize.takeIf { it.isNotBlank() },
+            containerFormat = scanned.containerFormat,
             duration = mediaInfo.video.formattedDuration.takeIf { it.isNotBlank() },
-            overallBitRate = overallBitrateBps?.let { Utils.formatBitrate(it) },
+            overallBitRate = scanned.overallBitRate,
             frameRate = videoStream?.frameRate?.takeIf { it > 0.0 }?.let(::formatFrameRate),
-            title = containerTags.title ?: titleTag ?: videoStream?.title?.takeIf { it.isNotBlank() },
-            performer = containerTags.performer ?: performerTag,
-            genre = containerTags.genre ?: genreTag,
-            description = containerTags.description,
-            comment = containerTags.comment,
-            recordedDate = containerTags.recordedDate ?: recordedDateTag,
+            title = scanned.title ?: videoStream?.title?.takeIf { it.isNotBlank() },
+            artist = scanned.artist,
+            album = scanned.album,
+            albumArtist = scanned.albumArtist,
+            composer = scanned.composer,
+            genre = scanned.genre,
+            recordedDate = scanned.recordedDate,
+            publisher = scanned.publisher,
+            copyright = scanned.copyright,
+            rating = scanned.rating,
+            description = scanned.description,
+            comment = scanned.comment,
             videoFormat = videoStream?.codecName?.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT),
             videoWidth = videoStream?.frameWidth?.takeIf { it > 0 }?.let { "$it pixels" },
             videoHeight = videoStream?.frameHeight?.takeIf { it > 0 }?.let { "$it pixels" },
             displayAspectRatio = aspectRatio,
+            videoColorSpace = scanned.videoColorSpace,
+            videoBitDepth = scanned.videoBitDepth,
             audioTracks = audioDetails,
         )
     }
@@ -937,6 +906,7 @@ data class AudioTrackDetails(
     val index: Int,
     val title: String?,
     val format: String,
+    val codec: String?,
     val samplingRate: String?,
     val bitDepth: String?,
     val bitRate: String?,
@@ -948,19 +918,28 @@ data class PlayerMediaDetails(
     val mediaInfo: MediaInfo,
     val completeName: String,
     val fileSize: String?,
+    val containerFormat: String?,
     val duration: String?,
     val overallBitRate: String?,
     val frameRate: String?,
     val title: String?,
-    val performer: String?,
+    val artist: String?,
+    val album: String?,
+    val albumArtist: String?,
+    val composer: String?,
     val genre: String?,
+    val recordedDate: String?,
+    val publisher: String?,
+    val copyright: String?,
+    val rating: String?,
     val description: String?,
     val comment: String?,
-    val recordedDate: String?,
     val videoFormat: String?,
     val videoWidth: String?,
     val videoHeight: String?,
     val displayAspectRatio: String?,
+    val videoColorSpace: String?,
+    val videoBitDepth: String?,
     val audioTracks: List<AudioTrackDetails>,
 )
 

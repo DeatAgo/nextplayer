@@ -59,6 +59,24 @@ import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableCollectionItemScope
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.util.LruCache
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.scale
+import androidx.core.net.toUri
+import androidx.media3.common.MediaMetadata
+import java.io.File
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -220,9 +238,114 @@ private fun ReorderableCollectionItemScope.PlaylistItemView(
     )
 }
 
+private val AUDIO_EXTENSIONS = setOf(
+    "mp3", "m4a", "flac", "opus", "ogg", "wav", "aac", "wma", "alac", "mka", "weba",
+)
+
+private val queueArtworkCache = LruCache<String, Bitmap>(32)
+
+@OptIn(UnstableApi::class)
+private fun isAudioMediaItem(mediaItem: MediaItem): Boolean {
+    if (mediaItem.localConfiguration?.mimeType?.startsWith("audio/") == true) return true
+    if (mediaItem.mediaMetadata.mediaType == MediaMetadata.MEDIA_TYPE_MUSIC) return true
+    val uriStr = (mediaItem.localConfiguration?.uri?.toString() ?: mediaItem.mediaId)
+        .lowercase(Locale.US)
+    if (uriStr.contains("/audio/")) return true
+    val ext = uriStr.substringBefore('?').substringAfterLast('.', "")
+    return ext in AUDIO_EXTENSIONS
+}
+
+private fun decodeQueueThumbnailBitmap(bytes: ByteArray, maxDimension: Int = 256): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    var sampleSize = 1
+    while (bounds.outWidth / sampleSize > maxDimension ||
+        bounds.outHeight / sampleSize > maxDimension
+    ) {
+        sampleSize *= 2
+    }
+    val decoded = BitmapFactory.decodeByteArray(
+        bytes,
+        0,
+        bytes.size,
+        BitmapFactory.Options().apply { inSampleSize = sampleSize },
+    ) ?: return null
+
+    return if (decoded.width > maxDimension || decoded.height > maxDimension) {
+        val scale = maxDimension.toFloat() / maxOf(decoded.width, decoded.height)
+        val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+        val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+        decoded.scale(targetW, targetH).also {
+            if (it != decoded) decoded.recycle()
+        }
+    } else {
+        decoded
+    }
+}
+
+@OptIn(UnstableApi::class)
 @Composable
 private fun ThumbnailView(modifier: Modifier = Modifier, mediaItem: MediaItem) {
     val context = LocalContext.current
+    val isAudio = remember(mediaItem.mediaId) { isAudioMediaItem(mediaItem) }
+    val artworkBytes = mediaItem.mediaMetadata.artworkData
+
+    val audioBitmap by produceState<Bitmap?>(
+        initialValue = queueArtworkCache.get(mediaItem.mediaId),
+        key1 = mediaItem.mediaId,
+        key2 = artworkBytes,
+        key3 = isAudio,
+    ) {
+        if (!isAudio && artworkBytes == null) {
+            value = null
+            return@produceState
+        }
+        queueArtworkCache.get(mediaItem.mediaId)?.let { cached ->
+            value = cached
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) {
+            artworkBytes?.let { decodeQueueThumbnailBitmap(it) }?.also { bmp ->
+                queueArtworkCache.put(mediaItem.mediaId, bmp)
+                return@withContext bmp
+            }
+
+            val uri = mediaItem.localConfiguration?.uri ?: mediaItem.mediaId.toUri()
+            val retriever = MediaMetadataRetriever()
+            try {
+                var initialized = false
+                if (uri.scheme == null || uri.scheme.equals("file", ignoreCase = true)) {
+                    val path = uri.path ?: mediaItem.mediaId
+                    if (File(path).exists()) {
+                        retriever.setDataSource(path)
+                        initialized = true
+                    }
+                }
+                if (!initialized) {
+                    val pfd = runCatching {
+                        context.contentResolver.openFileDescriptor(uri, "r")
+                    }.getOrNull()
+                    if (pfd != null) {
+                        pfd.use { retriever.setDataSource(it.fileDescriptor) }
+                        initialized = true
+                    }
+                }
+                if (!initialized) {
+                    retriever.setDataSource(context, uri)
+                }
+                retriever.embeddedPicture
+                    ?.let { decodeQueueThumbnailBitmap(it) }
+                    ?.also { bmp -> queueArtworkCache.put(mediaItem.mediaId, bmp) }
+            } catch (_: Exception) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .clip(MaterialTheme.shapes.small)
@@ -231,7 +354,7 @@ private fun ThumbnailView(modifier: Modifier = Modifier, mediaItem: MediaItem) {
     ) {
         // Fallback icon
         Icon(
-            imageVector = NextIcons.Video,
+            imageVector = if (isAudio) Icons.Rounded.Album else NextIcons.Video,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.surfaceColorAtElevation(100.dp),
             modifier = Modifier
@@ -239,17 +362,27 @@ private fun ThumbnailView(modifier: Modifier = Modifier, mediaItem: MediaItem) {
                 .fillMaxSize(fraction = 0.5f),
         )
 
-        // Thumbnail image
-        AsyncImage(
-            model = ImageRequest.Builder(context = context)
-                .data(mediaItem.mediaId)
-                .crossfade(enable = true)
-                .build(),
-            contentDescription = null,
-            alignment = Alignment.Center,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (audioBitmap != null) {
+            Image(
+                bitmap = audioBitmap!!.asImageBitmap(),
+                contentDescription = null,
+                alignment = Alignment.Center,
+                contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.High,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (!isAudio) {
+            AsyncImage(
+                model = ImageRequest.Builder(context = context)
+                    .data(mediaItem.mediaId)
+                    .crossfade(enable = true)
+                    .build(),
+                contentDescription = null,
+                alignment = Alignment.Center,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         // Duration overlay
         mediaItem.mediaMetadata.durationMs?.let { durationMs ->

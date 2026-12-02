@@ -15,12 +15,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -258,15 +263,14 @@ private fun BackgroundMiniPlayerBar(
     }
 
     val barHeight by animateDpAsState(
-        targetValue = if (isScrubbing) 5.dp else 3.dp,
+        targetValue = if (isScrubbing) 6.dp else 4.dp,
         label = "mini_player_progress_height",
     )
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = startPadding)
-            .clickable(onClick = onBarClick),
+            .padding(start = startPadding),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 4.dp,
         shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
@@ -274,13 +278,15 @@ private fun BackgroundMiniPlayerBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
                 .thenIf(applyNavigationBarPadding) { navigationBarsPadding() },
         ) {
-            // Scrubbable top progress bar with generous vertical touch target
+            // Dedicated top seek row (supports both tap-to-seek and drag-to-scrub)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(16.dp)
+                    .padding(horizontal = 14.dp)
+                    .height(20.dp)
                     .onSizeChanged { trackWidthPx = it.width }
                     .thenIf(durationMs > 0L) {
                         pointerInput(durationMs) {
@@ -317,13 +323,14 @@ private fun BackgroundMiniPlayerBar(
                             )
                         }
                     },
-                contentAlignment = Alignment.TopStart,
+                contentAlignment = Alignment.CenterStart,
             ) {
                 // Background track
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(barHeight)
+                        .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 )
                 // Active filled track
@@ -331,28 +338,32 @@ private fun BackgroundMiniPlayerBar(
                     modifier = Modifier
                         .fillMaxWidth(displayedFraction)
                         .height(barHeight)
+                        .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primary),
                 )
-                // Visible thumb indicator while dragging
-                if (isScrubbing && trackWidthPx > 0) {
-                    val thumbRadiusPx = with(density) { 6.dp.toPx() }
+                // Thumb indicator (subtle dot at rest, larger pill while dragging)
+                if (durationMs > 0L && trackWidthPx > 0) {
+                    val thumbSize = if (isScrubbing) 14.dp else 8.dp
+                    val thumbRadiusPx = with(density) { (thumbSize / 2).toPx() }
                     val thumbX = (displayedFraction * trackWidthPx - thumbRadiusPx)
                         .roundToInt()
                         .coerceIn(0, (trackWidthPx - thumbRadiusPx * 2).roundToInt().coerceAtLeast(0))
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(x = thumbX, y = 0) }
-                            .size(12.dp)
+                            .size(thumbSize)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary),
                     )
                 }
             }
 
+            // Taller bottom row dedicated to playback controls & expanding to full screen
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 6.dp, top = 0.dp, bottom = 6.dp),
+                    .clickable(onClick = onBarClick)
+                    .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -360,7 +371,7 @@ private fun BackgroundMiniPlayerBar(
                     imageVector = Icons.Rounded.MusicNote,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(24.dp),
                 )
                 Column(
                     modifier = Modifier.weight(1f),
@@ -385,7 +396,7 @@ private fun BackgroundMiniPlayerBar(
                 IconButton(
                     onClick = onPreviousClick,
                     enabled = hasPrevious,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(38.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipPrevious,
@@ -395,18 +406,18 @@ private fun BackgroundMiniPlayerBar(
                 }
                 FilledTonalIconButton(
                     onClick = onPlayPauseClick,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(40.dp),
                 ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else NextIcons.Play,
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
                 IconButton(
                     onClick = onNextClick,
                     enabled = hasNext,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(38.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
@@ -416,7 +427,7 @@ private fun BackgroundMiniPlayerBar(
                 }
                 IconButton(
                     onClick = onCloseClick,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         imageVector = NextIcons.Close,

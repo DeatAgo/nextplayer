@@ -1,5 +1,7 @@
 package dev.anilbeesetti.nextplayer.feature.player
 
+import androidx.core.net.toUri
+import dev.anilbeesetti.nextplayer.core.common.extensions.getPath
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.BroadcastReceiver
@@ -59,6 +61,7 @@ import dev.anilbeesetti.nextplayer.core.domain.GetSortedPlaylistUseCase
 import dev.anilbeesetti.nextplayer.core.ui.R as coreUiR
 import dev.anilbeesetti.nextplayer.core.ui.theme.NextPlayerTheme
 import dev.anilbeesetti.nextplayer.feature.player.extensions.OpenDocumentAtInitialUri
+import dev.anilbeesetti.nextplayer.feature.player.extensions.toActivityOrientation
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderMode
 import dev.anilbeesetti.nextplayer.feature.player.service.addAudioTrack
 import dev.anilbeesetti.nextplayer.feature.player.service.addSubtitleTrack
@@ -74,9 +77,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.core.context.GlobalContext
-import android.content.res.Configuration
-import androidx.compose.ui.platform.LocalConfiguration
-import kotlinx.coroutines.delay
 
 private fun isExplicitAudioUri(uri: Uri?): Boolean {
     val uriStr = uri?.toString().orEmpty()
@@ -162,7 +162,7 @@ fun EmbeddedPlayerOverlay(
     fun stopAndClose() {
         if (isStoppingSession) return
         isStoppingSession = true
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         mediaController?.run {
             pause()
             clearMediaItems()
@@ -174,7 +174,7 @@ fun EmbeddedPlayerOverlay(
 
     fun minimizeToBackground() {
         isMinimizingToBackground = true
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         onClose()
     }
 
@@ -437,15 +437,16 @@ fun EmbeddedPlayerOverlay(
         }
     }
 
-    LaunchedEffect(isAudioOnly, currentInPip) {
+    val playerScreenOrientation = uiState.playerPreferences.playerScreenOrientation
+    LaunchedEffect(isAudioOnly, currentInPip, playerScreenOrientation) {
         val window = activity?.window ?: return@LaunchedEffect
         if (currentInPip) return@LaunchedEffect
         if (isAudioOnly) {
+            activity.requestedOrientation = playerScreenOrientation.toActivityOrientation(
+                videoOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT,
+            )
             val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             insetsController.show(WindowInsetsCompat.Type.statusBars())
-        } else {
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
@@ -494,21 +495,35 @@ fun EmbeddedPlayerOverlay(
         val api = PlayerApi(Intent(Intent.ACTION_VIEW, request.uri))
         val mediaItemsAndIndex = withContext(Dispatchers.Default) {
             val explicitList = request.playlist?.map { it.toString() }.orEmpty()
-            val mediaContentUri = requestedMediaContentUri
+            val anchorUri = requestedMediaContentUri ?: request.uri
             val playlist = explicitList.takeIf { it.isNotEmpty() }
-                ?: mediaContentUri?.let { mediaUri ->
-                    viewModel.getPlaylistFromUri(uri = mediaUri)
-                        .map { it.uriString }
-                        .toMutableList()
-                        .apply {
-                            if (!contains(mediaUri.toString())) {
-                                add(index = 0, element = mediaUri.toString())
+                ?: viewModel.getPlaylistFromUri(uri = anchorUri)
+                    .map { it.uriString }
+                    .toMutableList()
+                    .apply {
+                        if (isEmpty()) {
+                            add(anchorUri.toString())
+                        } else if (!contains(anchorUri.toString())) {
+                            val anchorPath = withContext<String?>(Dispatchers.IO) {
+                                context.getPath(anchorUri)
+                            }
+                            val matchingIdx = if (anchorPath != null) {
+                                indexOfFirst { itemUriStr ->
+                                    context.getPath(itemUriStr.toUri()) == anchorPath
+                                }
+                            } else {
+                                -1
+                            }
+                            if (matchingIdx >= 0) {
+                                set(matchingIdx, anchorUri.toString())
+                            } else {
+                                add(index = 0, element = anchorUri.toString())
                             }
                         }
-                } ?: listOf(request.uri.toString())
+                    }
 
             val indexToPlay = playlist.indexOfFirst {
-                it == (mediaContentUri ?: request.uri).toString()
+                it == anchorUri.toString()
             }.takeIf { it >= 0 } ?: 0
 
             val items = api.createMediaItems(
@@ -535,39 +550,20 @@ fun EmbeddedPlayerOverlay(
                 .fillMaxSize()
                 .background(Color.Black),
         ) {
-            val currentOrientation = LocalConfiguration.current.orientation
-            var audioRotationTimedOut by remember(isAudioOnly, activeMediaUri) {
-                mutableStateOf(false)
-            }
-            LaunchedEffect(isAudioOnly, currentOrientation) {
-                if (isAudioOnly && currentOrientation == Configuration.ORIENTATION_LANDSCAPE) {
-                    delay(450)
-                    audioRotationTimedOut = true
-                } else {
-                    audioRotationTimedOut = false
-                }
-            }
-            val isAudioTransitioningToPortrait = isAudioOnly &&
-                    !currentInPip &&
-                    currentOrientation == Configuration.ORIENTATION_LANDSCAPE &&
-                    !audioRotationTimedOut
-
             if (isAudioOnly) {
-                if (!isAudioTransitioningToPortrait) {
-                    AudioArtworkStage(
-                        player = player,
-                        mediaUri = activeMediaUri,
-                        fallbackTitle = activeMediaTitle,
-                        audioDecoderMode = uiState.decoderServiceState.audioMode ?: DecoderMode.AUTO,
-                        pictureInPictureState = pictureInPictureState,
-                        isInPictureInPicture = isInPictureInPicture,
-                        onSetAudioDecoderMode = { mode ->
-                            scope.launch { mediaController?.setAudioDecoderMode(mode = mode) }
-                        },
-                        onNavigateUp = ::handleNavigateUp,
-                        onPlayInBackground = ::minimizeToBackground,
-                    )
-                }
+                AudioArtworkStage(
+                    player = player,
+                    mediaUri = activeMediaUri,
+                    fallbackTitle = activeMediaTitle,
+                    audioDecoderMode = uiState.decoderServiceState.audioMode ?: DecoderMode.AUTO,
+                    pictureInPictureState = pictureInPictureState,
+                    isInPictureInPicture = isInPictureInPicture,
+                    onSetAudioDecoderMode = { mode ->
+                        scope.launch { mediaController?.setAudioDecoderMode(mode = mode) }
+                    },
+                    onNavigateUp = ::handleNavigateUp,
+                    onPlayInBackground = ::minimizeToBackground,
+                )
             } else {
                 MediaPlayerScreen(
                     viewModel = viewModel,

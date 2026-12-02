@@ -23,18 +23,23 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
@@ -43,8 +48,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -92,6 +99,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -137,6 +145,7 @@ import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import dev.anilbeesetti.nextplayer.core.common.Utils
 import dev.anilbeesetti.nextplayer.core.common.extensions.isPipFeatureSupported
 import dev.anilbeesetti.nextplayer.core.ui.R
+import dev.anilbeesetti.nextplayer.core.ui.components.thenIf
 import dev.anilbeesetti.nextplayer.feature.player.model.DecoderMode
 import dev.anilbeesetti.nextplayer.feature.player.model.descriptionRes
 import dev.anilbeesetti.nextplayer.feature.player.model.labelRes
@@ -149,24 +158,36 @@ import kotlin.math.round
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class EmbeddedAudioDetails(
-    val artwork: Bitmap?,
-    val title: String?,
-    val artist: String?,
-    val album: String?,
-    val albumArtist: String?,
-    val composer: String?,
-    val genre: String?,
-    val year: String?,
-    val mimeType: String?,
-    val codecFormat: String?,
-    val channels: String?,
-    val bitrate: String?,
-    val sampleRate: String?,
-    val bitDepth: String?,
+    val artwork: Bitmap? = null,
+    val completeName: String? = null,
+    val fileSize: String? = null,
+    val containerFormat: String? = null,
+    val overallBitRate: String? = null,
+    val title: String? = null,
+    val artist: String? = null,
+    val album: String? = null,
+    val albumArtist: String? = null,
+    val composer: String? = null,
+    val genre: String? = null,
+    val year: String? = null,
+    val publisher: String? = null,
+    val copyright: String? = null,
+    val rating: String? = null,
+    val description: String? = null,
+    val comment: String? = null,
+    val mimeType: String? = null,
+    val codecFormat: String? = null,
+    val channels: String? = null,
+    val bitrate: String? = null,
+    val sampleRate: String? = null,
+    val bitDepth: String? = null,
+    val language: String? = null,
     val rawLyrics: String? = null,
 )
 
@@ -176,6 +197,7 @@ private data class AudioTrackStreamInfo(
     val bitDepth: String?,
     val sampleRate: String?,
     val bitrate: String?,
+    val language: String?,
 )
 
 data class LyricLine(
@@ -200,7 +222,7 @@ private fun String?.takeIfEmbeddedTag(fallbackTitle: String): String? {
 }
 
 private fun parseEmbeddedLyrics(raw: String?): ParsedLyrics? {
-    val cleaned = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val cleaned = raw?.trim()?.takeIf { it.isNotEmpty() }?.take(100_000) ?: return null
     val syncedEntries = mutableListOf<LyricLine>()
     val plainLines = mutableListOf<LyricLine>()
 
@@ -290,18 +312,6 @@ private fun extractLyricsFromMetadata(metadata: Metadata): String? {
                             .trim('\u0000', ' ', '\n', '\r')
                             .takeIf { it.isNotBlank() }
                     }.getOrNull()?.let { return it }
-                }
-            }
-
-            else -> {
-                val rawStr = entry.toString()
-                if (rawStr.startsWith("USLT:", ignoreCase = true) ||
-                    rawStr.startsWith("©lyr:", ignoreCase = true)
-                ) {
-                    val idx = rawStr.indexOf("text=")
-                    if (idx >= 0) {
-                        rawStr.substring(idx + 5).trim().takeIf { it.isNotBlank() }?.let { return it }
-                    }
                 }
             }
         }
@@ -450,6 +460,9 @@ private fun extractAudioTrackStreamInfo(tracks: Tracks): AudioTrackStreamInfo? {
         ?.let { String.format(Locale.US, "%.1f kHz", it / 1000.0) }
     val bitrate = format.bitrate.takeIf { it != Format.NO_VALUE && it > 0 }
         ?.let { "${it / 1000} kbps" }
+    val language = format.language
+        ?.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) }
+        ?.let { Utils.formatLanguage(it) ?: it }
 
     return AudioTrackStreamInfo(
         codecFormat = codecFormat,
@@ -457,36 +470,47 @@ private fun extractAudioTrackStreamInfo(tracks: Tracks): AudioTrackStreamInfo? {
         bitDepth = bitDepth,
         sampleRate = sampleRate,
         bitrate = bitrate,
+        language = language,
     )
 }
 
 private val audioDetailsCache = LruCache<String, EmbeddedAudioDetails>(8)
 
 private fun decodeFullQualityBitmap(bytes: ByteArray, maxTextureDimension: Int = 2048): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    if (bytes.isEmpty()) return null
+    return try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-    var sampleSize = 1
-    while (bounds.outWidth / sampleSize > maxTextureDimension ||
-        bounds.outHeight / sampleSize > maxTextureDimension
-    ) {
-        sampleSize *= 2
-    }
-    val decodeOpts = BitmapFactory.Options().apply {
-        inSampleSize = sampleSize
-        inPreferredConfig = Bitmap.Config.ARGB_8888
-    }
-    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
-    return if (decoded.width > maxTextureDimension || decoded.height > maxTextureDimension) {
-        val scale = maxTextureDimension.toFloat() / maxOf(decoded.width, decoded.height)
-        val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
-        val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
-        decoded.scale(targetW, targetH).also {
-            if (it != decoded) decoded.recycle()
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > maxTextureDimension ||
+            bounds.outHeight / sampleSize > maxTextureDimension
+        ) {
+            sampleSize *= 2
         }
-    } else {
-        decoded
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+        if (decoded.width > maxTextureDimension || decoded.height > maxTextureDimension) {
+            val scale = maxTextureDimension.toFloat() / maxOf(decoded.width, decoded.height)
+            val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+            try {
+                decoded.scale(targetW, targetH).also {
+                    if (it != decoded) decoded.recycle()
+                }
+            } catch (t: Throwable) {
+                decoded.recycle()
+                throw t
+            }
+        } else {
+            decoded
+        }
+    } catch (_: Throwable) {
+        null
     }
 }
 
@@ -507,7 +531,6 @@ fun AudioArtworkStage(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
-    val isInPip = isInPictureInPicture
 
     val appIconBitmap: ImageBitmap? = remember(context) {
         runCatching {
@@ -529,34 +552,13 @@ fun AudioArtworkStage(
     val cacheKey = mediaUri?.toString()
     val currentCacheKey by rememberUpdatedState(cacheKey)
 
-    var details by remember(cacheKey) {
-        mutableStateOf(
-            cacheKey?.let { audioDetailsCache.get(it) }
-                ?: EmbeddedAudioDetails(
-                    artwork = null,
-                    title = null,
-                    artist = null,
-                    album = null,
-                    albumArtist = null,
-                    composer = null,
-                    genre = null,
-                    year = null,
-                    mimeType = null,
-                    codecFormat = null,
-                    channels = null,
-                    bitrate = null,
-                    sampleRate = null,
-                    bitDepth = null,
-                    rawLyrics = null,
-                ),
-        )
-    }
-    val latestDetails by rememberUpdatedState(details)
+    val cachedDetails = remember(cacheKey) { cacheKey?.let { audioDetailsCache.get(it) } }
+
+    var currentDetails = remember(cacheKey) { cachedDetails ?: EmbeddedAudioDetails() }
+    var details by remember(cacheKey) { mutableStateOf(currentDetails) }
 
     var isMetadataResolved by remember(cacheKey) {
-        mutableStateOf(
-            cacheKey != null && !audioDetailsCache.get(cacheKey)?.title.isNullOrBlank(),
-        )
+        mutableStateOf(cachedDetails != null)
     }
     var showLyrics by remember(cacheKey) { mutableStateOf(false) }
 
@@ -572,7 +574,12 @@ fun AudioArtworkStage(
     var shuffleEnabled by remember(player) { mutableStateOf(player?.shuffleModeEnabled == true) }
     var repeatMode by remember(player) { mutableIntStateOf(player?.repeatMode ?: Player.REPEAT_MODE_OFF) }
     var playbackSpeed by remember(player) {
-        mutableFloatStateOf(player?.playbackParameters?.speed ?: 1.0f)
+        mutableFloatStateOf(
+            player?.playbackParameters?.speed
+                ?.takeIf { it.isFinite() }
+                ?.coerceIn(0.25f, 8.0f)
+                ?: 1.0f,
+        )
     }
     var currentQueueIndex by remember(player) {
         mutableIntStateOf(player?.currentMediaItemIndex ?: 0)
@@ -588,8 +595,9 @@ fun AudioArtworkStage(
 
     fun updateDetailsForKey(targetKey: String?, transform: (EmbeddedAudioDetails) -> EmbeddedAudioDetails) {
         if (targetKey == null || targetKey != currentCacheKey) return
-        val updated = transform(latestDetails)
-        if (updated != latestDetails) {
+        val updated = transform(currentDetails)
+        if (updated != currentDetails) {
+            currentDetails = updated
             details = updated
             audioDetailsCache.put(targetKey, updated)
         }
@@ -604,53 +612,32 @@ fun AudioArtworkStage(
 
         fun applyMediaMetadata(mediaMetadata: MediaMetadata) {
             val bytes = mediaMetadata.artworkData
-            val extraLyrics = mediaMetadata.extras?.getString("lyrics")
-                ?: mediaMetadata.extras?.getString("LYRICS")
-            val decoded = if (bytes != null && latestDetails.artwork == null) {
+            val extraLyrics = (mediaMetadata.extras?.getString("lyrics")
+                ?: mediaMetadata.extras?.getString("LYRICS"))
+                ?.takeIf { it.isNotBlank() }
+            val decoded = if (bytes != null && currentDetails.artwork == null) {
                 decodeFullQualityBitmap(bytes)
             } else {
                 null
             }
-
             val tagTitle = mediaMetadata.title?.toString().takeIfEmbeddedTag(fallbackTitle)
+
             updateDetailsForKey(targetKey) { current ->
-                var next = current
-                if (decoded != null && next.artwork == null) {
-                    next = next.copy(
-                        artwork = decoded,
-                        title = next.title ?: tagTitle,
-                        artist = next.artist ?: mediaMetadata.artist?.toString(),
-                        album = next.album ?: mediaMetadata.albumTitle?.toString(),
-                        composer = next.composer ?: mediaMetadata.composer?.toString(),
-                    )
-                } else {
-                    if (next.title == null && tagTitle != null) {
-                        next = next.copy(title = tagTitle)
-                    }
-                    if (next.artist == null && mediaMetadata.artist != null) {
-                        next = next.copy(artist = mediaMetadata.artist?.toString())
-                    }
-                    if (next.album == null && mediaMetadata.albumTitle != null) {
-                        next = next.copy(album = mediaMetadata.albumTitle?.toString())
-                    }
-                    if (next.composer == null && mediaMetadata.composer != null) {
-                        next = next.copy(composer = mediaMetadata.composer?.toString())
-                    }
-                }
-                if (!extraLyrics.isNullOrBlank() && next.rawLyrics == null) {
-                    next = next.copy(rawLyrics = extraLyrics)
-                }
-                if (!next.title.isNullOrBlank()) {
-                    isMetadataResolved = true
-                }
-                next
+                current.copy(
+                    artwork = current.artwork ?: decoded,
+                    title = current.title ?: tagTitle,
+                    artist = current.artist ?: mediaMetadata.artist?.toString(),
+                    album = current.album ?: mediaMetadata.albumTitle?.toString(),
+                    composer = current.composer ?: mediaMetadata.composer?.toString(),
+                    rawLyrics = current.rawLyrics ?: extraLyrics,
+                )
             }
         }
 
         fun applyTrackInfo(tracks: Tracks) {
             val extractedLyrics = extractLyricsFromTracks(tracks)
             val streamInfo = extractAudioTrackStreamInfo(tracks)
-            val trackArtworkBytes = if (latestDetails.artwork == null) {
+            val trackArtworkBytes = if (currentDetails.artwork == null) {
                 extractArtworkBytesFromTracks(tracks)
             } else {
                 null
@@ -666,28 +653,28 @@ fun AudioArtworkStage(
                         bitDepth = streamInfo?.bitDepth ?: current.bitDepth,
                         sampleRate = streamInfo?.sampleRate ?: current.sampleRate,
                         bitrate = streamInfo?.bitrate ?: current.bitrate,
+                        language = streamInfo?.language ?: current.language,
                         rawLyrics = current.rawLyrics ?: extractedLyrics,
                     )
                 }
             }
         }
 
-        if (isPlayerOnTargetKey()) {
-            applyTrackInfo(p.currentTracks)
-            applyMediaMetadata(p.mediaMetadata)
-        }
+        var hasSeenTransitionOrFreshState = false
 
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                if (!isPlayerOnTargetKey()) return
-                applyTrackInfo(p.currentTracks)
-                applyMediaMetadata(p.mediaMetadata)
+                // Media3 fires onMediaItemTransition before the new item's tracks and
+                // mediaMetadata are parsed — do NOT read p.currentTracks or p.mediaMetadata here.
+                if (mediaItem?.localConfiguration?.uri?.toString() == targetKey) {
+                    hasSeenTransitionOrFreshState = true
+                }
             }
 
             override fun onMetadata(metadata: Metadata) {
                 if (!isPlayerOnTargetKey()) return
                 val extractedLyrics = extractLyricsFromMetadata(metadata)
-                val artBytes = if (latestDetails.artwork == null) {
+                val artBytes = if (currentDetails.artwork == null) {
                     extractArtworkBytesFromMetadata(metadata)
                 } else {
                     null
@@ -705,15 +692,25 @@ fun AudioArtworkStage(
 
             override fun onTracksChanged(tracks: Tracks) {
                 if (!isPlayerOnTargetKey()) return
+                hasSeenTransitionOrFreshState = true
                 applyTrackInfo(tracks)
             }
 
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
                 if (!isPlayerOnTargetKey()) return
+                hasSeenTransitionOrFreshState = true
                 applyMediaMetadata(mediaMetadata)
             }
         }
         p.addListener(listener)
+
+        // Only read currentTracks / mediaMetadata immediately if the player has already
+        // reached STATE_READY on targetKey (e.g., recomposition during active playback).
+        if (isPlayerOnTargetKey() && p.playbackState == Player.STATE_READY && !hasSeenTransitionOrFreshState) {
+            applyTrackInfo(p.currentTracks)
+            applyMediaMetadata(p.mediaMetadata)
+        }
+
         onDispose { p.removeListener(listener) }
     }
 
@@ -725,9 +722,11 @@ fun AudioArtworkStage(
             shuffleEnabled = player.shuffleModeEnabled
             repeatMode = player.repeatMode
             playbackSpeed = player.playbackParameters.speed
+                .takeIf { it.isFinite() }
+                ?.coerceIn(0.25f, 8.0f)
+                ?: 1.0f
             currentQueueIndex = player.currentMediaItemIndex
-            val dur = player.duration.coerceAtLeast(0L)
-            durationMs = dur
+            durationMs = player.duration.coerceAtLeast(0L)
             if (!isScrubbing) {
                 positionMs = player.currentPosition.coerceAtLeast(0L)
             }
@@ -740,17 +739,23 @@ fun AudioArtworkStage(
             isMetadataResolved = true
             return@LaunchedEffect
         }
-        audioDetailsCache.get(cacheKey)?.let { cached ->
-            details = cached
-            if (!cached.title.isNullOrBlank() && cached.artwork != null && cached.rawLyrics != null && cached.codecFormat != null) {
-                isMetadataResolved = true
-                return@LaunchedEffect
-            }
+        val cached = audioDetailsCache.get(cacheKey)
+        if (cached != null &&
+            !cached.title.isNullOrBlank() &&
+            cached.artwork != null &&
+            cached.rawLyrics != null &&
+            cached.codecFormat != null &&
+            cached.fileSize != null
+        ) {
+            isMetadataResolved = true
+            return@LaunchedEffect
         }
 
         val activePlayer = player?.takeIf {
-            it.currentMediaItem?.localConfiguration?.uri?.toString() == cacheKey
+            it.currentMediaItem?.localConfiguration?.uri?.toString() == cacheKey &&
+                    it.playbackState == Player.STATE_READY
         }
+        val playerDurationSnapshot = activePlayer?.duration?.coerceAtLeast(0L) ?: 0L
         val playerArtworkSnapshot = activePlayer?.mediaMetadata?.artworkData
             ?: activePlayer?.let { extractArtworkBytesFromTracks(it.currentTracks) }
         val playerTitleSnapshot = activePlayer?.mediaMetadata?.title?.toString()
@@ -761,15 +766,30 @@ fun AudioArtworkStage(
         val trackLyricsSnapshot = activePlayer?.let { extractLyricsFromTracks(it.currentTracks) }
         val trackStreamSnapshot = activePlayer?.let { extractAudioTrackStreamInfo(it.currentTracks) }
 
-        val loaded = withContext(Dispatchers.IO) {
+        // 1. Fast pass (~10 ms): extract artwork & primary tags first so UI renders without lag
+        val fastLoaded = withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
+            var artworkBytes: ByteArray? = null
+            var title: String? = null
+            var artist: String? = null
+            var album: String? = null
+            var albumArtist: String? = null
+            var composer: String? = null
+            var genre: String? = null
+            var year: String? = null
+            var rawBitrate: String? = null
+            var rawSampleRate: String? = null
+            var rawBitDepth: String? = null
+            var rawMimeType: String? = null
+
             try {
                 var dataSourceSet = false
                 when (mediaUri.scheme?.lowercase()) {
                     null, "file" -> {
                         val path = mediaUri.path ?: mediaUri.toString()
-                        if (File(path).exists()) {
-                            retriever.setDataSource(path)
+                        val file = File(path)
+                        if (file.isFile && file.canRead()) {
+                            retriever.setDataSource(file.absolutePath)
                             dataSourceSet = true
                         }
                     }
@@ -787,92 +807,144 @@ fun AudioArtworkStage(
                     retriever.setDataSource(context, mediaUri)
                 }
 
-                val bytes = retriever.embeddedPicture ?: playerArtworkSnapshot
-                val bmp = bytes?.let { decodeFullQualityBitmap(it) }
-                val rawBitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                artworkBytes = retriever.embeddedPicture
+                title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                    .takeIfEmbeddedTag(fallbackTitle)
+                artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                albumArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+                composer = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER)
+                genre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)
+                year = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
+                rawBitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
                     ?.toLongOrNull()
-                    ?.let { "${it / 1000} kbps" }
-                val rawSampleRate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)
+                    ?.let { Utils.formatBitrate(it) }
+                rawMimeType = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    rawSampleRate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)
                         ?.toLongOrNull()
-                        ?.let { String.format(Locale.US, "%.1f kHz", it / 1000.0) }
-                } else {
-                    null
+                        ?.let { "$it Hz" }
+                    rawBitDepth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITS_PER_SAMPLE)
+                        ?.toIntOrNull()
+                        ?.takeIf { it > 0 }
+                        ?.let { "$it bits" }
                 }
-                val rawMimeType = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
-                val retrieverCodec = formatAudioCodecName(mimeType = rawMimeType)
-
-                EmbeddedAudioDetails(
-                    artwork = bmp,
-                    title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-                        ?: playerTitleSnapshot,
-                    artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-                        ?: playerArtistSnapshot,
-                    album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
-                        ?: playerAlbumSnapshot,
-                    albumArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST),
-                    composer = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER)
-                        ?: playerComposerSnapshot,
-                    genre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE),
-                    year = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR),
-                    mimeType = rawMimeType,
-                    codecFormat = trackStreamSnapshot?.codecFormat ?: retrieverCodec,
-                    channels = trackStreamSnapshot?.channels,
-                    bitrate = rawBitrate ?: trackStreamSnapshot?.bitrate,
-                    sampleRate = rawSampleRate ?: trackStreamSnapshot?.sampleRate,
-                    bitDepth = trackStreamSnapshot?.bitDepth,
-                    rawLyrics = trackLyricsSnapshot,
-                )
-            } catch (_: Exception) {
-                val fallbackBmp = playerArtworkSnapshot?.let { decodeFullQualityBitmap(it) }
-                EmbeddedAudioDetails(
-                    artwork = fallbackBmp,
-                    title = playerTitleSnapshot,
-                    artist = playerArtistSnapshot,
-                    album = playerAlbumSnapshot,
-                    albumArtist = null,
-                    composer = playerComposerSnapshot,
-                    genre = null,
-                    year = null,
-                    mimeType = null,
-                    codecFormat = trackStreamSnapshot?.codecFormat,
-                    channels = trackStreamSnapshot?.channels,
-                    bitrate = trackStreamSnapshot?.bitrate,
-                    sampleRate = trackStreamSnapshot?.sampleRate,
-                    bitDepth = trackStreamSnapshot?.bitDepth,
-                    rawLyrics = trackLyricsSnapshot,
-                )
+            } catch (_: Throwable) {
+                // Fall back to Player snapshots below
             } finally {
                 runCatching { retriever.release() }
             }
+
+            val bmp = (artworkBytes ?: playerArtworkSnapshot)?.let { decodeFullQualityBitmap(it) }
+            EmbeddedAudioDetails(
+                artwork = bmp,
+                title = title ?: playerTitleSnapshot,
+                artist = artist ?: playerArtistSnapshot,
+                album = album ?: playerAlbumSnapshot,
+                albumArtist = albumArtist,
+                composer = composer ?: playerComposerSnapshot,
+                genre = genre,
+                year = year,
+                mimeType = rawMimeType,
+                codecFormat = trackStreamSnapshot?.codecFormat ?: formatAudioCodecName(rawMimeType),
+                channels = trackStreamSnapshot?.channels,
+                bitrate = rawBitrate ?: trackStreamSnapshot?.bitrate,
+                sampleRate = rawSampleRate ?: trackStreamSnapshot?.sampleRate,
+                bitDepth = rawBitDepth ?: trackStreamSnapshot?.bitDepth,
+                language = trackStreamSnapshot?.language,
+                rawLyrics = trackLyricsSnapshot,
+            )
         }
 
+        if (cacheKey != currentCacheKey) return@LaunchedEffect
+
+        val fastMerged = fastLoaded.copy(
+            artwork = currentDetails.artwork ?: fastLoaded.artwork,
+            title = fastLoaded.title ?: currentDetails.title,
+            artist = fastLoaded.artist ?: currentDetails.artist,
+            album = fastLoaded.album ?: currentDetails.album,
+            albumArtist = fastLoaded.albumArtist ?: currentDetails.albumArtist,
+            composer = fastLoaded.composer ?: currentDetails.composer,
+            genre = fastLoaded.genre ?: currentDetails.genre,
+            year = fastLoaded.year ?: currentDetails.year,
+            mimeType = fastLoaded.mimeType ?: currentDetails.mimeType,
+            codecFormat = currentDetails.codecFormat ?: fastLoaded.codecFormat,
+            channels = currentDetails.channels ?: fastLoaded.channels,
+            bitrate = currentDetails.bitrate ?: fastLoaded.bitrate,
+            sampleRate = currentDetails.sampleRate ?: fastLoaded.sampleRate,
+            bitDepth = currentDetails.bitDepth ?: fastLoaded.bitDepth,
+            language = currentDetails.language ?: fastLoaded.language,
+            rawLyrics = currentDetails.rawLyrics ?: fastLoaded.rawLyrics,
+        )
+        currentDetails = fastMerged
+        details = fastMerged
+        audioDetailsCache.put(cacheKey, fastMerged)
+
+        // 2. Hold filename / empty-cover fallback briefly if tags or artwork aren't resolved yet
+        //    (e.g. cold start before MediaController prepares Opus/OGG/MKV tags).
+        if (currentDetails.title.isNullOrBlank() || currentDetails.artwork == null) {
+            withTimeoutOrNull(600L) {
+                snapshotFlow {
+                    val p = player
+                    p != null &&
+                            p.currentMediaItem?.localConfiguration?.uri?.toString() == cacheKey &&
+                            (p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_ENDED)
+                }.first { it }
+            }
+            delay(32.milliseconds)
+        }
         if (cacheKey == currentCacheKey) {
-            val merged = loaded.copy(
-                artwork = latestDetails.artwork ?: loaded.artwork,
-                title = loaded.title ?: latestDetails.title,
-                artist = loaded.artist ?: latestDetails.artist,
-                album = loaded.album ?: latestDetails.album,
-                composer = loaded.composer ?: latestDetails.composer,
-                mimeType = loaded.mimeType ?: latestDetails.mimeType,
-                codecFormat = latestDetails.codecFormat ?: loaded.codecFormat,
-                channels = latestDetails.channels ?: loaded.channels,
-                bitrate = latestDetails.bitrate ?: loaded.bitrate,
-                sampleRate = latestDetails.sampleRate ?: loaded.sampleRate,
-                bitDepth = latestDetails.bitDepth ?: loaded.bitDepth,
-                rawLyrics = latestDetails.rawLyrics ?: loaded.rawLyrics,
-            )
-            details = merged
             isMetadataResolved = true
-            audioDetailsCache.put(cacheKey, merged)
+        }
+
+        // 3. Background pass: populate extended container metadata for the Info sheet
+        val scanned = withContext(Dispatchers.IO) {
+            runCatching {
+                MediaMetadataExtractor.scan(
+                    context = context,
+                    uri = mediaUri,
+                    knownDurationMs = playerDurationSnapshot,
+                )
+            }.getOrNull()
+        } ?: return@LaunchedEffect
+
+        if (cacheKey == currentCacheKey) {
+            val enriched = currentDetails.copy(
+                completeName = scanned.completeName,
+                fileSize = scanned.fileSize ?: currentDetails.fileSize,
+                containerFormat = scanned.containerFormat ?: currentDetails.containerFormat,
+                overallBitRate = scanned.overallBitRate ?: currentDetails.overallBitRate,
+                title = currentDetails.title ?: scanned.title.takeIfEmbeddedTag(fallbackTitle),
+                artist = currentDetails.artist ?: scanned.artist,
+                album = currentDetails.album ?: scanned.album,
+                albumArtist = currentDetails.albumArtist ?: scanned.albumArtist,
+                composer = currentDetails.composer ?: scanned.composer,
+                genre = currentDetails.genre ?: scanned.genre,
+                year = currentDetails.year ?: scanned.recordedDate,
+                publisher = scanned.publisher ?: currentDetails.publisher,
+                copyright = scanned.copyright ?: currentDetails.copyright,
+                rating = scanned.rating ?: currentDetails.rating,
+                description = scanned.description ?: currentDetails.description,
+                comment = scanned.comment ?: currentDetails.comment,
+                language = currentDetails.language ?: scanned.audioLanguage,
+            )
+            currentDetails = enriched
+            details = enriched
+            audioDetailsCache.put(cacheKey, enriched)
         }
     }
 
     val imageBitmap = remember(details.artwork) {
-        details.artwork?.also { it.prepareToDraw() }?.asImageBitmap()
+        details.artwork?.takeIf { !it.isRecycled }?.also { it.prepareToDraw() }?.asImageBitmap()
     }
     val resolvedTitle = details.title?.takeIf { it.isNotBlank() }
         ?: if (isMetadataResolved) fallbackTitle else ""
+    val subtitleText = remember(details.artist, details.album) {
+        listOfNotNull(
+            details.artist?.takeIf { it.isNotBlank() },
+            details.album?.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
+    }
     val parsedLyrics = remember(details.rawLyrics) { parseEmbeddedLyrics(details.rawLyrics) }
     val lyricsChipAlpha by animateFloatAsState(
         targetValue = if (parsedLyrics != null) 1f else 0f,
@@ -880,7 +952,7 @@ fun AudioArtworkStage(
         label = "lyrics_chip_alpha",
     )
 
-    if (isInPip) {
+    if (isInPictureInPicture) {
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -920,7 +992,7 @@ fun AudioArtworkStage(
         return
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF101216))
@@ -928,6 +1000,8 @@ fun AudioArtworkStage(
                 detectTapGestures { }
             },
     ) {
+        val isLandscape = maxWidth > maxHeight && maxWidth >= 480.dp
+
         // 1. Blurred ambient backdrop extracted from cover art
         if (imageBitmap != null) {
             Image(
@@ -953,106 +1027,11 @@ fun AudioArtworkStage(
             )
         }
 
-        // 2. Top bar: Back | Info (i), Queue, Audio Decoder, PiP, Background Play
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(
-                    WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout),
-                )
-                .padding(horizontal = 8.dp, vertical = 8.dp)
-                .align(Alignment.TopCenter),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onNavigateUp) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back",
-                    tint = Color.White,
-                )
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { showInfoSheet = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Info,
-                        contentDescription = "Media info",
-                        tint = Color.White,
-                    )
-                }
-                IconButton(onClick = { showQueueSheet = true }) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                        contentDescription = "Queue",
-                        tint = Color.White,
-                    )
-                }
-                IconButton(onClick = { showDecoderSheet = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Memory,
-                        contentDescription = "Audio decoder",
-                        tint = Color.White,
-                    )
-                }
-                val pipSupported = pictureInPictureState?.isPipSupported
-                    ?: activity?.isPipFeatureSupported
-                    ?: false
-                if (pipSupported) {
-                    IconButton(
-                        onClick = {
-                            pictureInPictureState?.let {
-                                if (!it.hasPipPermission) {
-                                    Toast.makeText(
-                                        context,
-                                        R.string.enable_pip_from_settings,
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                    it.openPictureInPictureSettings()
-                                } else {
-                                    it.enterPictureInPictureMode()
-                                }
-                            }
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PictureInPictureAlt,
-                            contentDescription = "Picture in picture",
-                            tint = Color.White,
-                        )
-                    }
-                }
-                FilledTonalIconButton(
-                    onClick = onPlayInBackground,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = Color.White.copy(alpha = 0.16f),
-                        contentColor = Color.White,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Headphones,
-                        contentDescription = "Play in background",
-                    )
-                }
-            }
-        }
-
-        // 3. Centerpiece sharp 1:1 album cover / synced lyrics card + track metadata
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 36.dp)
-                .padding(bottom = 110.dp)
-                .widthIn(max = 300.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
+        // Reusable Artwork / Lyrics Card
+        @Composable
+        fun ArtworkOrLyricsCard(cardModifier: Modifier) {
             Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
+                modifier = cardModifier
                     .aspectRatio(1f)
                     .onGloballyPositioned { coordinates ->
                         val rect = coordinates.boundsInWindow().toAndroidRectF().toRect()
@@ -1095,8 +1074,8 @@ fun AudioArtworkStage(
                         val listState = rememberLazyListState()
 
                         LaunchedEffect(activeIndex) {
-                            if (parsedLyrics.isSynced && activeIndex >= 0) {
-                                val target = (activeIndex - 2).coerceAtLeast(0)
+                            if (parsedLyrics.isSynced && activeIndex >= 0 && parsedLyrics.lines.isNotEmpty()) {
+                                val target = (activeIndex - 2).coerceIn(0, parsedLyrics.lines.lastIndex)
                                 listState.animateScrollToItem(target)
                             }
                         }
@@ -1132,8 +1111,13 @@ fun AudioArtworkStage(
                                         .then(
                                             if (line.timeMs != null) {
                                                 Modifier.clickable {
-                                                    player?.seekTo(line.timeMs)
-                                                    positionMs = line.timeMs
+                                                    val seekTarget = if (durationMs > 0L) {
+                                                        line.timeMs.coerceIn(0L, durationMs)
+                                                    } else {
+                                                        line.timeMs.coerceAtLeast(0L)
+                                                    }
+                                                    player?.seekTo(seekTarget)
+                                                    positionMs = seekTarget
                                                 }
                                             } else {
                                                 Modifier
@@ -1172,116 +1156,79 @@ fun AudioArtworkStage(
                     }
                 }
             }
+        }
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = resolvedTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                )
-                val subtitle = listOfNotNull(
-                    details.artist?.takeIf { it.isNotBlank() },
-                    details.album?.takeIf { it.isNotBlank() },
-                ).joinToString(" · ")
-                if (subtitle.isNotEmpty()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.75f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(2.dp))
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = if (showLyrics) {
-                        Color.White.copy(alpha = 0.28f)
-                    } else {
-                        Color.White.copy(alpha = 0.14f)
+        // Reusable Lyrics Toggle Chip (always mounted to prevent layout jumps)
+        @Composable
+        fun LyricsToggleChip() {
+            val hasLyrics = parsedLyrics != null
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = if (showLyrics && hasLyrics) {
+                    Color.White.copy(alpha = 0.28f)
+                } else {
+                    Color.White.copy(alpha = 0.14f)
+                },
+                modifier = Modifier
+                    .alpha(lyricsChipAlpha)
+                    .clip(RoundedCornerShape(50))
+                    .thenIf(hasLyrics) {
+                        clickable { showLyrics = !showLyrics }
                     },
-                    modifier = Modifier
-                        .alpha(lyricsChipAlpha)
-                        .clip(RoundedCornerShape(50))
-                        .then(
-                            if (parsedLyrics != null) {
-                                Modifier.clickable { showLyrics = !showLyrics }
-                            } else {
-                                Modifier
-                            },
-                        ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lyrics,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = if (showLyrics) "Cover Art" else "Lyrics",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Lyrics,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (showLyrics && hasLyrics) "Cover Art" else "Lyrics",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                    )
                 }
             }
         }
 
-        // 4. Bottom progress slider, speed chip, and transport controls (Shuffle, Prev, Play/Pause, Next, Repeat)
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
+        // Reusable Speed Chip
+        @Composable
+        fun PlaybackSpeedChip() {
+            Surface(
+                onClick = { showSpeedSheet = true },
+                shape = RoundedCornerShape(50),
+                color = Color.White.copy(alpha = 0.14f),
             ) {
-                Surface(
-                    onClick = { showSpeedSheet = true },
-                    shape = RoundedCornerShape(50),
-                    color = Color.White.copy(alpha = 0.14f),
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Speed,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = String.format(Locale.US, "%.2fx", playbackSpeed),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Speed,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%.2fx", playbackSpeed),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                    )
                 }
             }
+        }
 
+        // Reusable Seek Slider + Transport Controls
+        @Composable
+        fun SeekAndTransportControls(playButtonSize: androidx.compose.ui.unit.Dp) {
             val currentFraction = if (isScrubbing) {
                 scrubFraction
             } else if (durationMs > 0L) {
@@ -1340,7 +1287,6 @@ fun AudioArtworkStage(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Shuffle
                 IconButton(
                     onClick = {
                         val p = player ?: return@IconButton
@@ -1361,7 +1307,6 @@ fun AudioArtworkStage(
                     )
                 }
 
-                // Previous
                 IconButton(
                     onClick = { player?.seekToPrevious() },
                     enabled = hasPrevious,
@@ -1375,7 +1320,6 @@ fun AudioArtworkStage(
                     )
                 }
 
-                // Play / Pause
                 FilledTonalIconButton(
                     onClick = {
                         val p = player ?: return@FilledTonalIconButton
@@ -1385,7 +1329,7 @@ fun AudioArtworkStage(
                         containerColor = Color.White,
                         contentColor = Color.Black,
                     ),
-                    modifier = Modifier.size(64.dp),
+                    modifier = Modifier.size(playButtonSize),
                 ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -1394,7 +1338,6 @@ fun AudioArtworkStage(
                     )
                 }
 
-                // Next
                 IconButton(
                     onClick = { player?.seekToNext() },
                     enabled = hasNext,
@@ -1408,7 +1351,6 @@ fun AudioArtworkStage(
                     )
                 }
 
-                // Repeat (Off -> All -> One)
                 IconButton(
                     onClick = {
                         val p = player ?: return@IconButton
@@ -1439,187 +1381,413 @@ fun AudioArtworkStage(
                 }
             }
         }
+
+        // 2. Top bar: Back | Info (i), Queue, Audio Decoder, PiP, Background Play
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.statusBarsIgnoringVisibility
+                        .union(WindowInsets.displayCutout)
+                        .union(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal)),
+                )
+                .padding(horizontal = 8.dp, vertical = 8.dp)
+                .align(Alignment.TopCenter),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onNavigateUp) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = Color.White,
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { showInfoSheet = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = "Media info",
+                        tint = Color.White,
+                    )
+                }
+                IconButton(onClick = { showQueueSheet = true }) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                        contentDescription = "Queue",
+                        tint = Color.White,
+                    )
+                }
+                IconButton(onClick = { showDecoderSheet = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Memory,
+                        contentDescription = "Audio decoder",
+                        tint = Color.White,
+                    )
+                }
+                val pipSupported = pictureInPictureState?.isPipSupported
+                    ?: activity?.isPipFeatureSupported
+                    ?: false
+                if (pipSupported && pictureInPictureState != null) {
+                    IconButton(
+                        onClick = {
+                            if (!pictureInPictureState.hasPipPermission) {
+                                Toast.makeText(
+                                    context,
+                                    R.string.enable_pip_from_settings,
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                pictureInPictureState.openPictureInPictureSettings()
+                            } else {
+                                pictureInPictureState.enterPictureInPictureMode()
+                            }
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PictureInPictureAlt,
+                            contentDescription = "Picture in picture",
+                            tint = Color.White,
+                        )
+                    }
+                }
+                FilledTonalIconButton(
+                    onClick = onPlayInBackground,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = Color.White.copy(alpha = 0.16f),
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Headphones,
+                        contentDescription = "Play in background",
+                    )
+                }
+            }
+        }
+
+        if (isLandscape) {
+            // 3 & 4 (Landscape): Side-by-side artwork/lyrics pane + metadata & transport controls pane
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(
+                        WindowInsets.statusBarsIgnoringVisibility
+                            .union(WindowInsets.displayCutout)
+                            .union(WindowInsets.navigationBars),
+                    )
+                    .padding(top = 56.dp, bottom = 12.dp, start = 24.dp, end = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(0.42f)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ArtworkOrLyricsCard(
+                        cardModifier = Modifier
+                            .fillMaxHeight()
+                            .widthIn(max = 280.dp),
+                    )
+                }
+
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(0.58f)
+                        .fillMaxHeight(),
+                ) {
+                    val paneMaxHeight = maxHeight
+                    val isCompactHeight = paneMaxHeight < 270.dp
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .thenIf(isCompactHeight) {
+                                verticalScroll(rememberScrollState())
+                            },
+                        verticalArrangement = if (isCompactHeight) {
+                            Arrangement.spacedBy(8.dp)
+                        } else {
+                            Arrangement.SpaceBetween
+                        },
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = resolvedTitle,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                minLines = 2,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = subtitleText.ifEmpty { " " },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.75f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.alpha(if (subtitleText.isNotEmpty()) 1f else 0f),
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PlaybackSpeedChip()
+                            LyricsToggleChip()
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            SeekAndTransportControls(
+                                playButtonSize = if (paneMaxHeight < 300.dp) 52.dp else 56.dp,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // 3 (Portrait): Centerpiece sharp 1:1 album cover / synced lyrics card + track metadata
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 36.dp)
+                    .padding(bottom = 110.dp)
+                    .widthIn(max = 300.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                ArtworkOrLyricsCard(cardModifier = Modifier.fillMaxWidth())
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = resolvedTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        minLines = 2,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = subtitleText.ifEmpty { " " },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.75f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.alpha(if (subtitleText.isNotEmpty()) 1f else 0f),
+                    )
+
+                    Spacer(modifier = Modifier.height(2.dp))
+                    LyricsToggleChip()
+                }
+            }
+
+            // 4 (Portrait): Bottom progress slider, speed chip, and transport controls
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PlaybackSpeedChip()
+                }
+
+                SeekAndTransportControls(playButtonSize = 64.dp)
+            }
+        }
     }
 
     // --- Metadata Info Sheet (i) ---
     if (showInfoSheet) {
         val clipboard = LocalClipboard.current
         val coroutineScope = rememberCoroutineScope()
+
+        @Composable
+        fun MetadataRowItem(label: String, value: String, showDivider: Boolean) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SelectionContainer(modifier = Modifier.weight(1f)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = value,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        coroutineScope.launch {
+                            val copied = runCatching {
+                                clipboard.setClipEntry(
+                                    ClipEntry(ClipData.newPlainText(label, value)),
+                                )
+                            }.isSuccess
+                            if (copied) {
+                                Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy $label",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (showDivider) {
+                Spacer(modifier = Modifier.height(8.dp))
+                HorizontalDivider()
+            }
+        }
+
         ModalBottomSheet(onDismissRequest = { showInfoSheet = false }) {
             val generalRows = listOfNotNull(
-                "Title" to resolvedTitle,
+                details.completeName?.takeIf { it.isNotBlank() }?.let { "Filename" to it },
+                details.fileSize?.takeIf { it.isNotBlank() }?.let { "File size" to it },
+                details.containerFormat?.takeIf { it.isNotBlank() }?.let { "Format" to it },
+                ("Duration" to Utils.formatDurationMillis(durationMs)).takeIf { durationMs > 0L },
+                details.overallBitRate?.takeIf { it.isNotBlank() }?.let { "Overall bit rate" to it },
+                resolvedTitle.takeIf { it.isNotBlank() }?.let { "Title" to it },
                 details.artist?.takeIf { it.isNotBlank() }?.let { "Artist" to it },
                 details.album?.takeIf { it.isNotBlank() }?.let { "Album" to it },
-                details.albumArtist?.takeIf { it.isNotBlank() }?.let { "Album Artist" to it },
+                details.albumArtist?.takeIf { it.isNotBlank() }?.let { "Album artist" to it },
                 details.composer?.takeIf { it.isNotBlank() }?.let { "Composer" to it },
                 details.genre?.takeIf { it.isNotBlank() }?.let { "Genre" to it },
-                details.year?.takeIf { it.isNotBlank() }?.let { "Year" to it },
-                ("Duration" to Utils.formatDurationMillis(durationMs)).takeIf { durationMs > 0L },
+                details.year?.takeIf { it.isNotBlank() }?.let { "Recorded date" to it },
+                details.publisher?.takeIf { it.isNotBlank() }?.let { "Publisher" to it },
+                details.copyright?.takeIf { it.isNotBlank() }?.let { "Copyright" to it },
+                details.rating?.takeIf { it.isNotBlank() }?.let { "Rating" to it },
+                details.description?.takeIf { it.isNotBlank() }?.let { "Description" to it },
+                details.comment?.takeIf { it.isNotBlank() }?.let { "Comment" to it },
             )
             val audioRows = listOfNotNull(
                 details.mimeType?.takeIf { it.isNotBlank() }?.let { "Format" to it },
                 details.codecFormat?.takeIf { it.isNotBlank() }?.let { "Codec" to it },
+                details.sampleRate?.takeIf { it.isNotBlank() }?.let { "Sampling rate" to it },
+                details.bitDepth?.takeIf { it.isNotBlank() }?.let { "Bit depth" to it },
+                details.bitrate?.takeIf { it.isNotBlank() }?.let { "Audio bitrate" to it },
                 details.channels?.takeIf { it.isNotBlank() }?.let { "Channel(s)" to it },
-                details.bitrate?.takeIf { it.isNotBlank() }?.let { "Bitrate" to it },
-                details.sampleRate?.takeIf { it.isNotBlank() }?.let { "Sample Rate" to it },
-                details.bitDepth?.takeIf { it.isNotBlank() }?.let { "Bit Depth" to it },
+                details.language?.takeIf { it.isNotBlank() }?.let { "Language" to it },
             )
             val rawLyricsText = details.rawLyrics?.trim()?.takeIf { it.isNotEmpty() }
 
-            SelectionContainer {
-                LazyColumn(
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    Text(
+                        text = "Audio Metadata",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "General",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+                items(generalRows.size) { idx ->
+                    val (label, value) = generalRows[idx]
+                    MetadataRowItem(
+                        label = label,
+                        value = value,
+                        showDivider = idx < generalRows.lastIndex,
+                    )
+                }
+                if (audioRows.isNotEmpty()) {
                     item {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        HorizontalDivider()
+                        Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "Audio Metadata",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "General",
+                            text = "Audio",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.secondary,
                         )
                     }
-                    items(generalRows.size) { idx ->
-                        val (label, value) = generalRows[idx]
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Text(
-                                    text = value,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    coroutineScope.launch {
-                                        clipboard.setClipEntry(
-                                            ClipEntry(ClipData.newPlainText(label, value)),
-                                        )
-                                    }
-                                    Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = "Copy $label",
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                        if (idx < generalRows.lastIndex) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            HorizontalDivider()
-                        }
+                    items(audioRows.size) { idx ->
+                        val (label, value) = audioRows[idx]
+                        MetadataRowItem(
+                            label = label,
+                            value = value,
+                            showDivider = idx < audioRows.lastIndex || rawLyricsText != null,
+                        )
                     }
-                    if (audioRows.isNotEmpty()) {
-                        item {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            HorizontalDivider()
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Audio",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.secondary,
-                            )
-                        }
-                        items(audioRows.size) { idx ->
-                            val (label, value) = audioRows[idx]
+                } else if (rawLyricsText != null) {
+                    item {
+                        HorizontalDivider()
+                    }
+                }
+                if (rawLyricsText != null) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    Text(
-                                        text = value,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                }
-                                IconButton(
+                                Text(
+                                    text = "Embedded Lyrics",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                TextButton(
                                     onClick = {
                                         coroutineScope.launch {
-                                            clipboard.setClipEntry(
-                                                ClipEntry(ClipData.newPlainText(label, value)),
-                                            )
+                                            val copied = runCatching {
+                                                clipboard.setClipEntry(
+                                                    ClipEntry(ClipData.newPlainText("Lyrics", rawLyricsText)),
+                                                )
+                                            }.isSuccess
+                                            if (copied) {
+                                                Toast.makeText(context, "Lyrics copied", Toast.LENGTH_SHORT).show()
+                                            }
                                         }
-                                        Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
                                     },
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.ContentCopy,
-                                        contentDescription = "Copy $label",
-                                        modifier = Modifier.size(18.dp),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
                                     )
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text(text = "Copy Lyrics")
                                 }
                             }
-                            if (idx < audioRows.lastIndex || rawLyricsText != null) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                HorizontalDivider()
-                            }
-                        }
-                    } else if (rawLyricsText != null) {
-                        item {
-                            HorizontalDivider()
-                        }
-                    }
-                    if (rawLyricsText != null) {
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "Embedded Lyrics",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    TextButton(
-                                        onClick = {
-                                            coroutineScope.launch {
-                                                clipboard.setClipEntry(
-                                                    ClipEntry(ClipData.newPlainText("Lyrics", rawLyricsText)),
-                                                )
-                                            }
-                                            Toast.makeText(context, "Lyrics copied", Toast.LENGTH_SHORT).show()
-                                        },
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.ContentCopy,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Spacer(modifier = Modifier.size(6.dp))
-                                        Text(text = "Copy Lyrics")
-                                    }
-                                }
+                            SelectionContainer {
                                 Text(
                                     text = rawLyricsText,
                                     style = MaterialTheme.typography.bodyMedium.copy(
@@ -1629,8 +1797,8 @@ fun AudioArtworkStage(
                             }
                         }
                     }
-                    item { Spacer(modifier = Modifier.height(16.dp)) }
                 }
+                item { Spacer(modifier = Modifier.height(16.dp)) }
             }
         }
     }
@@ -1702,6 +1870,7 @@ fun AudioArtworkStage(
                     )
                 }
                 items(count) { idx ->
+                    if (idx !in 0 until player.mediaItemCount) return@items
                     val item = player.getMediaItemAt(idx)
                     val isCurrent = idx == currentQueueIndex
                     val title = item.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() }
@@ -1736,8 +1905,10 @@ fun AudioArtworkStage(
                             }
                         },
                         modifier = Modifier.clickable {
-                            player.seekToDefaultPosition(idx)
-                            player.play()
+                            if (idx in 0 until player.mediaItemCount) {
+                                player.seekToDefaultPosition(idx)
+                                player.play()
+                            }
                             showQueueSheet = false
                         },
                     )

@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 import org.mozilla.universalchardet.UniversalDetector
 
 val VIDEO_COLLECTION_URI: Uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+val AUDIO_COLLECTION_URI: Uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
 
 private var isTelevisionCache: Boolean? = null
 
@@ -249,29 +250,30 @@ fun Context.getFilenameFromContentUri(uri: Uri): String? {
 fun Context.getMediaContentUri(uri: Uri): Uri? {
     val path = getPath(uri = uri) ?: return null
 
-    val column = MediaStore.Video.Media._ID
-    val projection = arrayOf(column)
-    try {
-        contentResolver.query(
-            VIDEO_COLLECTION_URI,
-            projection,
-            "${MediaStore.Images.Media.DATA} = ?",
-            arrayOf(path),
-            null,
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val index = cursor.getColumnIndexOrThrow(column)
-                val id = cursor.getLong(index)
-                return ContentUris.withAppendedId(
-                    VIDEO_COLLECTION_URI,
-                    id,
-                )
+    fun queryCollection(collectionUri: Uri): Uri? {
+        val projection = arrayOf(MediaStore.MediaColumns._ID)
+        return try {
+            contentResolver.query(
+                collectionUri,
+                projection,
+                "${MediaStore.MediaColumns.DATA} = ?",
+                arrayOf(path),
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val id = cursor.getLong(index)
+                    ContentUris.withAppendedId(collectionUri, id)
+                } else {
+                    null
+                }
             }
+        } catch (_: Exception) {
+            null
         }
-    } catch (e: Exception) {
-        return null
     }
-    return null
+
+    return queryCollection(VIDEO_COLLECTION_URI) ?: queryCollection(AUDIO_COLLECTION_URI)
 }
 
 suspend fun Context.scanPaths(paths: List<String>): Boolean =

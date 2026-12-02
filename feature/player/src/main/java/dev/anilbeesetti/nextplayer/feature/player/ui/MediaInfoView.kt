@@ -288,20 +288,27 @@ private fun MediaInfoContentList(details: PlayerMediaDetails) {
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 1. General section
+// 1. General section
         item(key = "general_section") {
             val generalRows = buildList {
                 add("Filename" to details.completeName)
                 details.fileSize?.let { add("File size" to it) }
+                details.containerFormat?.let { add("Format" to it) }
                 details.duration?.let { add("Duration" to it) }
                 details.overallBitRate?.let { add("Overall bit rate" to it) }
                 details.frameRate?.let { add("Frame rate" to it) }
                 details.title?.let { add("Title" to it) }
-                details.performer?.let { add("Author" to it) }
+                details.artist?.let { add("Artist" to it) }
+                details.album?.let { add("Album" to it) }
+                details.albumArtist?.let { add("Album artist" to it) }
+                details.composer?.let { add("Composer" to it) }
                 details.genre?.let { add("Genre" to it) }
+                details.recordedDate?.let { add("Recorded date" to it) }
+                details.publisher?.let { add("Publisher" to it) }
+                details.copyright?.let { add("Copyright" to it) }
+                details.rating?.let { add("Rating" to it) }
                 details.description?.let { add("Description" to it) }
                 details.comment?.let { add("Comment" to it) }
-                details.recordedDate?.let { add("Recorded date" to it) }
             }
             MediaInfoSectionCard(
                 sectionTitle = "General",
@@ -315,6 +322,8 @@ private fun MediaInfoContentList(details: PlayerMediaDetails) {
             details.videoWidth?.let { add("Width" to it) }
             details.videoHeight?.let { add("Height" to it) }
             details.displayAspectRatio?.let { add("Aspect ratio" to it) }
+            details.videoColorSpace?.let { add("Color space" to it) }
+            details.videoBitDepth?.let { add("Bit depth" to it) }
         }
         if (videoRows.isNotEmpty()) {
             item(key = "video_section") {
@@ -332,6 +341,9 @@ private fun MediaInfoContentList(details: PlayerMediaDetails) {
         ) { track ->
             val audioRows = buildList {
                 add("Format" to track.format)
+                track.codec?.takeIf { !it.equals(track.format, ignoreCase = true) }?.let {
+                    add("Codec" to it)
+                }
                 track.samplingRate?.let { add("Sampling rate" to it) }
                 track.bitDepth?.let { add("Bit depth" to it) }
                 track.bitRate?.let { add("Audio bitrate" to it) }
