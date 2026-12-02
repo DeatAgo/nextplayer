@@ -99,6 +99,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -317,32 +318,7 @@ class PlayerService : MediaSessionService() {
 
         override fun onTracksChanged(tracks: Tracks) {
             super.onTracksChanged(tracks)
-            if (pendingHwAudioToastCheck) {
-                val selectedAudioMode =
-                    mediaSession?.player?.currentMediaItem?.mediaMetadata?.audioDecoderMode
-                if (selectedAudioMode == DecoderMode.HARDWARE) {
-                    pendingHwAudioToastCheck = false
-                    val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-                    if (audioGroups.isNotEmpty() && audioGroups.none { it.isSupported(true) }) {
-                        Toast.makeText(
-                            applicationContext,
-                            "HW audio decoder not supported for this format, using SW",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        decoderRecoveryManager.onUserSelection(
-                            DecoderTrackType.AUDIO,
-                            mode = DecoderMode.AUTO,
-                        )
-                        selectDecoder(
-                            DecoderTrackType.AUDIO,
-                            mode = DecoderMode.FFMPEG,
-                        )
-                        return
-                    }
-                } else {
-                    pendingHwAudioToastCheck = false
-                }
-            }
+            if (verifyHardwareAudioSupport(tracks)) return
             serviceScope.launch {
                 mediaSession?.player?.currentTracks?.let(block = ::handleUnsupportedTracks)
             }
@@ -861,9 +837,8 @@ class PlayerService : MediaSessionService() {
                 CustomCommands.SET_AUDIO_DECODER_MODE -> {
                     val mode = args.decoderMode(CustomCommands.AUDIO_DECODER_MODE_KEY)
                         ?: return@future SessionResult(SessionError.ERROR_BAD_VALUE)
-                    if (mediaSession?.player !is ExoPlayer) {
-                        return@future SessionResult(SessionError.ERROR_INVALID_STATE)
-                    }
+                    val player = mediaSession?.player as? ExoPlayer
+                        ?: return@future SessionResult(SessionError.ERROR_INVALID_STATE)
                     pendingHwAudioToastCheck = (mode == DecoderMode.HARDWARE)
                     decoderRecoveryManager.onUserSelection(
                         DecoderTrackType.AUDIO,
@@ -873,6 +848,12 @@ class PlayerService : MediaSessionService() {
                         DecoderTrackType.AUDIO,
                         mode = mode,
                     )
+                    if (mode == DecoderMode.HARDWARE) {
+                        serviceScope.launch {
+                            delay(150L)
+                            verifyHardwareAudioSupport(player.currentTracks)
+                        }
+                    }
                     return@future SessionResult(SessionResult.RESULT_SUCCESS)
                 }
 
@@ -1368,6 +1349,34 @@ class PlayerService : MediaSessionService() {
             player.prepare()
         }
         return true
+    }
+
+    private fun verifyHardwareAudioSupport(tracks: Tracks): Boolean {
+        if (!pendingHwAudioToastCheck) return false
+        pendingHwAudioToastCheck = false
+
+        val selectedAudioMode =
+            mediaSession?.player?.currentMediaItem?.mediaMetadata?.audioDecoderMode
+        if (selectedAudioMode != DecoderMode.HARDWARE) return false
+
+        val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        if (audioGroups.isNotEmpty() && audioGroups.none { it.isSupported(true) }) {
+            Toast.makeText(
+                applicationContext,
+                "HW audio decoder not supported for this format, using SW",
+                Toast.LENGTH_SHORT,
+            ).show()
+            decoderRecoveryManager.onUserSelection(
+                DecoderTrackType.AUDIO,
+                mode = DecoderMode.FFMPEG,
+            )
+            selectDecoder(
+                DecoderTrackType.AUDIO,
+                mode = DecoderMode.FFMPEG,
+            )
+            return true
+        }
+        return false
     }
 
     private fun handleUnsupportedTracks(tracks: Tracks) {

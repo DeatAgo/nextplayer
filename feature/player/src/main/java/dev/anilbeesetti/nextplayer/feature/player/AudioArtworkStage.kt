@@ -1922,7 +1922,6 @@ fun AudioArtworkStage(
     if (showDecoderSheet) {
         val normalizedAudioMode = when (audioDecoderMode) {
             DecoderMode.HW_PLUS -> DecoderMode.HARDWARE
-            DecoderMode.AUTO -> DecoderMode.FFMPEG
             else -> audioDecoderMode
         }
         val audioDecoderOptions = remember {
