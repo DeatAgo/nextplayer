@@ -223,14 +223,19 @@ private fun ParsedLyrics.toGroupedLyrics(): List<LyricGroup> {
 
     val groups = mutableListOf<LyricGroup>()
     var currentTimeMs = lines.first().timeMs
-    var currentTexts = mutableListOf<String>()
+    var currentTexts = mutableListOf(lines.first().text)
 
-    for (line in lines) {
-        if (line.timeMs == currentTimeMs && currentTimeMs != null) {
-            currentTexts.add(line.text)
+    for (line in lines.drop(1)) {
+        val lineTime = line.timeMs
+        if (lineTime != null && currentTimeMs != null && abs(lineTime - currentTimeMs) <= 50L) {
+            if (currentTexts.size == 1 && currentTexts[0] == "♪" && line.text != "♪") {
+                currentTexts[0] = line.text
+            } else if (line.text != "♪") {
+                currentTexts.add(line.text)
+            }
         } else {
             groups.add(LyricGroup(timeMs = currentTimeMs, lines = currentTexts))
-            currentTimeMs = line.timeMs
+            currentTimeMs = lineTime
             currentTexts = mutableListOf(line.text)
         }
     }
