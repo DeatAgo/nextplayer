@@ -495,10 +495,14 @@ class MediaPickerViewModel(
     }
 
     private fun refresh() {
+        if (stateInternal.value.refreshing) return
         viewModelScope.launch {
             stateInternal.update { it.copy(refreshing = true) }
-            mediaSynchronizer.refresh()
-            stateInternal.update { it.copy(refreshing = false) }
+            try {
+                mediaSynchronizer.refresh()
+            } finally {
+                stateInternal.update { it.copy(refreshing = false) }
+            }
         }
     }
 

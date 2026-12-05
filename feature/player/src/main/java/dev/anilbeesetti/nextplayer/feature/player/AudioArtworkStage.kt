@@ -205,10 +205,40 @@ data class LyricLine(
     val text: String,
 )
 
+data class LyricGroup(
+    val timeMs: Long?,
+    val lines: List<String>,
+)
+
 data class ParsedLyrics(
     val lines: List<LyricLine>,
     val isSynced: Boolean,
 )
+
+private fun ParsedLyrics.toGroupedLyrics(): List<LyricGroup> {
+    if (lines.isEmpty()) return emptyList()
+    if (!isSynced) {
+        return lines.map { LyricGroup(timeMs = null, lines = listOf(it.text)) }
+    }
+
+    val groups = mutableListOf<LyricGroup>()
+    var currentTimeMs = lines.first().timeMs
+    var currentTexts = mutableListOf<String>()
+
+    for (line in lines) {
+        if (line.timeMs == currentTimeMs && currentTimeMs != null) {
+            currentTexts.add(line.text)
+        } else {
+            groups.add(LyricGroup(timeMs = currentTimeMs, lines = currentTexts))
+            currentTimeMs = line.timeMs
+            currentTexts = mutableListOf(line.text)
+        }
+    }
+    if (currentTexts.isNotEmpty()) {
+        groups.add(LyricGroup(timeMs = currentTimeMs, lines = currentTexts))
+    }
+    return groups
+}
 
 private val LRC_TIMESTAMP_REGEX = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
 private val MOJIBAKE_LATIN1_RUN_REGEX = Regex("""[\u0080-\u00BF]{2,}|[\u0080-\u00FF]{4,}""")
@@ -711,9 +741,7 @@ fun AudioArtworkStage(
         }
         p.addListener(listener)
 
-        // Only read currentTracks / mediaMetadata immediately if the player has already
-        // reached STATE_READY on targetKey (e.g., recomposition during active playback).
-        if (isPlayerOnTargetKey() && p.playbackState == Player.STATE_READY && !hasSeenTransitionOrFreshState) {
+        if (isPlayerOnTargetKey()) {
             applyTrackInfo(p.currentTracks)
             applyMediaMetadata(p.mediaMetadata)
         }
@@ -759,8 +787,7 @@ fun AudioArtworkStage(
         }
 
         val activePlayer = player?.takeIf {
-            it.currentMediaItem?.localConfiguration?.uri?.toString() == cacheKey &&
-                    it.playbackState == Player.STATE_READY
+            it.currentMediaItem?.localConfiguration?.uri?.toString() == cacheKey
         }
         val playerDurationSnapshot = activePlayer?.duration?.coerceAtLeast(0L) ?: 0L
         val playerArtworkSnapshot = activePlayer?.mediaMetadata?.artworkData
@@ -887,10 +914,13 @@ fun AudioArtworkStage(
         details = fastMerged
         audioDetailsCache.put(cacheKey, fastMerged)
 
-        // 2. Hold filename / empty-cover fallback briefly if tags or artwork aren't resolved yet
-        //    (e.g. cold start before MediaController prepares Opus/OGG/MKV tags).
-        if (currentDetails.title.isNullOrBlank() || currentDetails.artwork == null) {
-            withTimeoutOrNull(600L) {
+        // 2. Hold filename / empty-cover fallback briefly if tags, artwork, or lyrics aren't resolved yet
+        //    (e.g. cold start or track transition before MediaController prepares Opus/OGG/MKV tags).
+        if (currentDetails.title.isNullOrBlank() ||
+            currentDetails.artwork == null ||
+            currentDetails.rawLyrics == null
+        ) {
+            withTimeoutOrNull(1200L) {
                 snapshotFlow {
                     val p = player
                     p != null &&
@@ -899,6 +929,34 @@ fun AudioArtworkStage(
                 }.first { it }
             }
             delay(32.milliseconds)
+
+            val readyPlayer = player?.takeIf {
+                it.currentMediaItem?.localConfiguration?.uri?.toString() == cacheKey
+            }
+            if (readyPlayer != null && cacheKey == currentCacheKey) {
+                val lateLyrics = extractLyricsFromTracks(readyPlayer.currentTracks)
+                val lateTitle = readyPlayer.mediaMetadata.title?.toString()
+                    .takeIfEmbeddedTag(fallbackTitle)
+                val lateArtist = readyPlayer.mediaMetadata.artist?.toString()
+                val lateAlbum = readyPlayer.mediaMetadata.albumTitle?.toString()
+                val lateArtBytes = if (currentDetails.artwork == null) {
+                    readyPlayer.mediaMetadata.artworkData
+                        ?: extractArtworkBytesFromTracks(readyPlayer.currentTracks)
+                } else {
+                    null
+                }
+                val lateArt = lateArtBytes?.let { decodeFullQualityBitmap(it) }
+
+                updateDetailsForKey(cacheKey) { current ->
+                    current.copy(
+                        artwork = current.artwork ?: lateArt,
+                        title = current.title ?: lateTitle,
+                        artist = current.artist ?: lateArtist,
+                        album = current.album ?: lateAlbum,
+                        rawLyrics = current.rawLyrics ?: lateLyrics,
+                    )
+                }
+            }
         }
         if (cacheKey == currentCacheKey) {
             isMetadataResolved = true
@@ -1069,20 +1127,51 @@ fun AudioArtworkStage(
                     label = "artwork_lyrics_crossfade",
                 ) { displayingLyrics ->
                     if (displayingLyrics && parsedLyrics != null) {
-                        val activeIndex = remember(parsedLyrics, positionMs) {
+                        val groupedLyrics = remember(parsedLyrics) { parsedLyrics.toGroupedLyrics() }
+                        val activeGroupIndex = remember(groupedLyrics, parsedLyrics.isSynced, positionMs) {
                             if (!parsedLyrics.isSynced) {
                                 -1
                             } else {
-                                parsedLyrics.lines.indexOfLast { line ->
-                                    (line.timeMs ?: Long.MAX_VALUE) <= positionMs
+                                groupedLyrics.indexOfLast { group ->
+                                    (group.timeMs ?: Long.MAX_VALUE) <= positionMs
                                 }
                             }
                         }
                         val listState = rememberLazyListState()
+                        var isUserScrollingPaused by remember { mutableStateOf(false) }
 
-                        LaunchedEffect(activeIndex) {
-                            if (parsedLyrics.isSynced && activeIndex >= 0 && parsedLyrics.lines.isNotEmpty()) {
-                                val target = (activeIndex - 2).coerceIn(0, parsedLyrics.lines.lastIndex)
+                        LaunchedEffect(listState) {
+                            var wasUserDragging = false
+                            listState.interactionSource.interactions.collect { interaction ->
+                                when (interaction) {
+                                    is androidx.compose.foundation.interaction.DragInteraction.Start -> {
+                                        wasUserDragging = true
+                                        isUserScrollingPaused = true
+                                    }
+                                    is androidx.compose.foundation.interaction.DragInteraction.Stop,
+                                    is androidx.compose.foundation.interaction.DragInteraction.Cancel -> {
+                                        if (wasUserDragging) {
+                                            wasUserDragging = false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        LaunchedEffect(isUserScrollingPaused, listState.isScrollInProgress) {
+                            if (isUserScrollingPaused && !listState.isScrollInProgress) {
+                                delay(3500L)
+                                isUserScrollingPaused = false
+                            }
+                        }
+
+                        LaunchedEffect(activeGroupIndex, isUserScrollingPaused) {
+                            if (!isUserScrollingPaused &&
+                                parsedLyrics.isSynced &&
+                                activeGroupIndex >= 0 &&
+                                groupedLyrics.isNotEmpty()
+                            ) {
+                                val target = (activeGroupIndex - 2).coerceIn(0, groupedLyrics.lastIndex)
                                 listState.animateScrollToItem(target)
                             }
                         }
@@ -1090,39 +1179,27 @@ fun AudioArtworkStage(
                         LazyColumn(
                             state = listState,
                             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 22.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            items(parsedLyrics.lines.size) { index ->
-                                val line = parsedLyrics.lines[index]
-                                val isActive = parsedLyrics.isSynced && index == activeIndex
-                                Text(
-                                    text = line.text,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        lineHeight = 22.sp,
-                                    ),
-                                    fontWeight = if (isActive || !parsedLyrics.isSynced) {
-                                        FontWeight.Bold
-                                    } else {
-                                        FontWeight.Normal
-                                    },
-                                    color = when {
-                                        !parsedLyrics.isSynced -> Color.White.copy(alpha = 0.92f)
-                                        isActive -> Color.White
-                                        index < activeIndex -> Color.White.copy(alpha = 0.42f)
-                                        else -> Color.White.copy(alpha = 0.58f)
-                                    },
-                                    textAlign = TextAlign.Center,
+                            items(groupedLyrics.size) { index ->
+                                val group = groupedLyrics[index]
+                                val isActive = parsedLyrics.isSynced && index == activeGroupIndex
+
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .then(
-                                            if (line.timeMs != null) {
+                                            if (group.timeMs != null) {
                                                 Modifier.clickable {
                                                     val seekTarget = if (durationMs > 0L) {
-                                                        line.timeMs.coerceIn(0L, durationMs)
+                                                        group.timeMs.coerceIn(0L, durationMs)
                                                     } else {
-                                                        line.timeMs.coerceAtLeast(0L)
+                                                        group.timeMs.coerceAtLeast(0L)
                                                     }
+                                                    isUserScrollingPaused = false
                                                     player?.seekTo(seekTarget)
                                                     positionMs = seekTarget
                                                 }
@@ -1130,7 +1207,42 @@ fun AudioArtworkStage(
                                                 Modifier
                                             },
                                         ),
-                                )
+                                ) {
+                                    group.lines.forEachIndexed { lineIdx, text ->
+                                        val isSecondaryLine = group.lines.size > 1 && lineIdx > 0
+                                        Text(
+                                            text = text,
+                                            style = if (isSecondaryLine) {
+                                                MaterialTheme.typography.bodySmall.copy(
+                                                    lineHeight = 18.sp,
+                                                )
+                                            } else {
+                                                MaterialTheme.typography.bodyMedium.copy(
+                                                    lineHeight = 22.sp,
+                                                )
+                                            },
+                                            fontWeight = when {
+                                                !parsedLyrics.isSynced -> FontWeight.Bold
+                                                isActive && !isSecondaryLine -> FontWeight.Bold
+                                                isActive && isSecondaryLine -> FontWeight.SemiBold
+                                                else -> FontWeight.Normal
+                                            },
+                                            color = when {
+                                                !parsedLyrics.isSynced -> Color.White.copy(alpha = 0.92f)
+                                                isActive && !isSecondaryLine -> Color.White
+                                                isActive && isSecondaryLine -> Color.White.copy(alpha = 0.85f)
+                                                index < activeGroupIndex -> Color.White.copy(
+                                                    alpha = if (isSecondaryLine) 0.34f else 0.42f,
+                                                )
+                                                else -> Color.White.copy(
+                                                    alpha = if (isSecondaryLine) 0.48f else 0.58f,
+                                                )
+                                            },
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
                             }
                         }
                     } else if (imageBitmap != null) {

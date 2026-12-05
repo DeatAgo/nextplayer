@@ -1,5 +1,6 @@
 package dev.anilbeesetti.nextplayer.feature.player
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.focusable
@@ -13,6 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,6 +25,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
@@ -44,6 +47,7 @@ import dev.anilbeesetti.nextplayer.feature.player.ui.OverlayShowView
 import dev.anilbeesetti.nextplayer.feature.player.ui.OverlayView
 import dev.anilbeesetti.nextplayer.feature.player.ui.PlayerGestureIndicators
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.launch
 
 /** Controls and overlays shared by live playback and the previewable content. */
 @OptIn(UnstableApi::class)
@@ -103,6 +107,51 @@ internal fun MediaPlayerControls(
     }
 
     val context = LocalContext.current
+    val rootView = LocalView.current
+    val scope = rememberCoroutineScope()
+    var isCapturingFrame by remember { mutableStateOf(false) }
+
+    fun captureCurrentFrame() {
+        if (isCapturingFrame) return
+        val surfaceView = VideoFrameCapturer.findActiveSurfaceView(rootView)
+        val mediaUri = player.currentMediaItem?.localConfiguration?.uri
+        if (surfaceView == null && mediaUri == null) return
+
+        val videoSize = player.videoSize
+        val positionMs = player.currentPosition.coerceAtLeast(0L)
+        val titleHint = metadataState.title
+        isCapturingFrame = true
+        controlsVisibilityState.showControls()
+
+        scope.launch {
+            try {
+                VideoFrameCapturer.captureExactFrame(
+                    context = context,
+                    surfaceView = surfaceView,
+                    videoWidth = videoSize.width,
+                    videoHeight = videoSize.height,
+                    mediaUri = mediaUri,
+                    positionMs = positionMs,
+                    titleHint = titleHint,
+                ).onSuccess { result ->
+                    Toast.makeText(
+                        context,
+                        "Saved frame (${result.width}×${result.height})",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }.onFailure { error ->
+                    Toast.makeText(
+                        context,
+                        error.message ?: "Failed to capture frame",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            } finally {
+                isCapturingFrame = false
+            }
+        }
+    }
+
     val isTv = remember { context.isTelevision }
     val handleDpadKeys = isTv || dpadUpDown != null
     val rootFocusRequester = remember { FocusRequester() }
@@ -192,6 +241,7 @@ internal fun MediaPlayerControls(
                     onPlayInBackgroundClick = { onAction(PlayerAction.PlayInBackground) },
                     onToggleTimeDisplay = { onAction(PlayerAction.ToggleTimeDisplay) },
                     onPictureInPictureClick = onPictureInPictureClick,
+                    onCaptureFrameClick = ::captureCurrentFrame,
                     middleControlsModifier = Modifier.thenIf(condition = isTv) {
                         focusRequester(focusRequester = middleControlsFocusRequester)
                             .onFocusChanged { isMiddleControlsFocused = it.hasFocus }

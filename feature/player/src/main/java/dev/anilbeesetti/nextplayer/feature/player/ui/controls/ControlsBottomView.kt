@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.NavigateNext
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -84,6 +85,7 @@ fun ControlsBottomView(
     onPlayInBackgroundClick: () -> Unit,
     onSeek: (Long) -> Unit,
     onSeekEnd: () -> Unit,
+    onCaptureFrameClick: () -> Unit = {},
 ) {
     val systemBarsPadding = WindowInsets.systemBars.union(
         WindowInsets.displayCutout,
@@ -246,6 +248,12 @@ fun ControlsBottomView(
                         contentDescription = null,
                     )
                 }
+                PlayerButton(onClick = onCaptureFrameClick) {
+                    Icon(
+                        imageVector = Icons.Rounded.CameraAlt,
+                        contentDescription = "Capture frame",
+                    )
+                }
                 if (isPipSupported) {
                     PlayerButton(onClick = onPictureInPictureClick) {
                         Icon(
@@ -303,6 +311,7 @@ private fun ControlsBottomViewPreview() {
                 onPlayInBackgroundClick = {},
                 onSeek = {},
                 onSeekEnd = {},
+                onCaptureFrameClick = {},
             )
         }
     }

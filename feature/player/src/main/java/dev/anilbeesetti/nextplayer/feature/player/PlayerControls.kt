@@ -51,6 +51,7 @@ fun PlayerControls(
     onPictureInPictureClick: () -> Unit,
     modifier: Modifier = Modifier,
     middleControlsModifier: Modifier = Modifier,
+    onCaptureFrameClick: () -> Unit = {},
 ) {
     Box(
         modifier = modifier.fillMaxSize(),
@@ -110,6 +111,7 @@ fun PlayerControls(
                         onShowOverlay(OverlayView.VIDEO_CONTENT_SCALE)
                     },
                     onPictureInPictureClick = onPictureInPictureClick,
+                    onCaptureFrameClick = onCaptureFrameClick,
                 )
             }
         }

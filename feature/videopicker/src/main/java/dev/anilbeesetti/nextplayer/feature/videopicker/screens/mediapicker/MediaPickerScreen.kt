@@ -620,10 +620,13 @@ private fun FolderWhitelistDialog(
         mutableStateOf(MediaFolderWhitelistStore.isIncludeAudioEnabled(context))
     }
 
+    val mediaStoreService = remember(context, scope) {
+        MediaStoreMediaService(context = context, applicationScope = scope)
+    }
+
     LaunchedEffect(includeAudio) {
         isLoading = true
-        val service = MediaStoreMediaService(context = context, applicationScope = scope)
-        allFolders = service.fetchAllUnfilteredFolders()
+        allFolders = mediaStoreService.fetchAllUnfilteredFolders()
         isLoading = false
     }
 
