@@ -1511,8 +1511,7 @@ fun AudioArtworkStage(
                 .fillMaxWidth()
                 .windowInsetsPadding(
                     WindowInsets.statusBarsIgnoringVisibility
-                        .union(WindowInsets.displayCutout)
-                        .union(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal)),
+                        .union(WindowInsets.displayCutout),
                 )
                 .padding(horizontal = 8.dp, vertical = 8.dp)
                 .align(Alignment.TopCenter),
