@@ -438,15 +438,37 @@ fun EmbeddedPlayerOverlay(
     }
 
     val playerScreenOrientation = uiState.playerPreferences.playerScreenOrientation
+    val currentAudioOnly by rememberUpdatedState(isAudioOnly)
+
+    fun applyAudioSystemBars() {
+        val window = activity?.window ?: return
+        if (currentInPip || !currentAudioOnly) return
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        insetsController.systemBarsBehavior =
+            androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        insetsController.show(WindowInsetsCompat.Type.statusBars())
+        insetsController.hide(WindowInsetsCompat.Type.navigationBars())
+    }
+
     LaunchedEffect(isAudioOnly, currentInPip, playerScreenOrientation) {
-        val window = activity?.window ?: return@LaunchedEffect
         if (currentInPip) return@LaunchedEffect
         if (isAudioOnly) {
-            activity.requestedOrientation = playerScreenOrientation.toActivityOrientation(
+            activity?.requestedOrientation = playerScreenOrientation.toActivityOrientation(
                 videoOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT,
             )
-            val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-            insetsController.show(WindowInsetsCompat.Type.statusBars())
+            applyAudioSystemBars()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, activity) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                applyAudioSystemBars()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 

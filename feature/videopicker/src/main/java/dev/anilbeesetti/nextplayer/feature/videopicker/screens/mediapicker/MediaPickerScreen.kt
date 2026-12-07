@@ -6,7 +6,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -108,6 +111,7 @@ import dev.anilbeesetti.nextplayer.core.ui.base.DataState
 import dev.anilbeesetti.nextplayer.core.ui.components.BindTopLevelBottomBarVisible
 import dev.anilbeesetti.nextplayer.core.ui.components.BindTopLevelFab
 import dev.anilbeesetti.nextplayer.core.ui.components.CancelButton
+import dev.anilbeesetti.nextplayer.core.ui.components.LocalMiniPlayerBottomPadding
 import dev.anilbeesetti.nextplayer.core.ui.components.LocalNavigationBottomPadding
 import dev.anilbeesetti.nextplayer.core.ui.components.NextDialog
 import dev.anilbeesetti.nextplayer.core.ui.components.NextOutlinedTextField
@@ -1355,37 +1359,48 @@ private fun SelectionActionsSheet(
     val context = LocalContext.current
     val isTv = remember { context.isTelevision }
     val firstActionFocusRequester = remember { FocusRequester() }
-    val navBottomPadding = LocalNavigationBottomPadding.current
+    val miniPlayerBottomPadding = LocalMiniPlayerBottomPadding.current
+
     AnimatedVisibility(
-        modifier = modifier
-            .windowInsetsPadding(
-                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
-            )
-            .padding(bottom = navBottomPadding),
+        modifier = modifier.padding(bottom = miniPlayerBottomPadding),
         visible = show,
-        enter = slideInVertically { it },
-        exit = slideOutVertically { it },
+        enter = slideInVertically(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+        ) { it },
+        exit = slideOutVertically(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+        ) { it },
     ) {
         val shape = MaterialTheme.shapes.largeIncreased.copy(
             bottomStart = ZeroCornerSize,
             bottomEnd = ZeroCornerSize,
         )
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = shape,
+        ) {
             Row(
                 modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
                     .fillMaxWidth()
-                    .background(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        shape = shape,
+                    .windowInsetsPadding(
+                        WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal),
                     )
-                    .clip(shape = shape)
+                    .windowInsetsPadding(
+                        WindowInsets.displayCutout.only(WindowInsetsSides.End),
+                    )
                     .horizontalScroll(state = rememberScrollState())
                     .thenIf(condition = isTv) {
                         focusRestorer(fallback = firstActionFocusRequester).focusGroup()
                             .focusProperties { up = contentFocusRequester }
                     }
-                    .thenIf(condition = navBottomPadding == 0.dp) {
+                    .thenIf(condition = miniPlayerBottomPadding <= 4.dp) {
                         navigationBarsPadding()
                     }
                     .padding(

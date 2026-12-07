@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -69,6 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
@@ -85,6 +87,7 @@ import dev.anilbeesetti.nextplayer.core.common.extensions.isTelevision
 import dev.anilbeesetti.nextplayer.core.common.service.system.SystemService
 import dev.anilbeesetti.nextplayer.core.media.services.MediaOperationsService
 import dev.anilbeesetti.nextplayer.core.model.ThemeConfig
+import dev.anilbeesetti.nextplayer.core.ui.components.LocalMiniPlayerBottomPadding
 import dev.anilbeesetti.nextplayer.core.ui.components.LocalNavigationBottomPadding
 import dev.anilbeesetti.nextplayer.core.ui.components.LocalTopLevelBottomBarVisibleSetter
 import dev.anilbeesetti.nextplayer.core.ui.components.LocalTopLevelFabSetter
@@ -378,7 +381,7 @@ class MainActivity : FragmentActivity() {
                             fabStates = topLevelFabStates,
                             showBottomBar = showTopLevelBottomBar,
                             isInPictureInPicture = isInPictureInPicture,
-                        ) { layoutPaddingValues ->
+                        ) { layoutPaddingValues, miniPlayerBottomPadding ->
                             val railPadding = layoutPaddingValues.calculateStartPadding(
                                 LocalLayoutDirection.current,
                             )
@@ -404,6 +407,8 @@ class MainActivity : FragmentActivity() {
                             CompositionLocalProvider(
                                 LocalNavigationBottomPadding provides
                                         layoutPaddingValues.calculateBottomPadding(),
+                                LocalMiniPlayerBottomPadding provides
+                                        miniPlayerBottomPadding,
                                 LocalTopLevelBottomBarVisibleSetter provides
                                         { showTopLevelBottomBar = it },
                                 LocalTopLevelFabSetter provides { key, state ->
@@ -464,7 +469,7 @@ fun NavigationLayout(
     fabStates: SnapshotStateMap<String, TopLevelFabState>,
     showBottomBar: Boolean,
     isInPictureInPicture: Boolean = false,
-    content: @Composable (PaddingValues) -> Unit,
+    content: @Composable (PaddingValues, Dp) -> Unit,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -516,13 +521,19 @@ fun NavigationLayout(
                         enter = fadeIn() + slideInVertically { it },
                         exit = fadeOut() + slideOutVertically { it },
                     ) {
-                        NextNavigationBar(
-                            state = state,
-                            fabState = displayedFabState,
-                            contentFocusRequester = contentFocusRequester,
-                            fabFocusRequester = fabFocusRequester,
-                            showFabOnly = showNavRail,
-                        )
+                        Box(
+                            modifier = Modifier.thenIf(miniPlayerHeight > 0.dp) {
+                                consumeWindowInsets(WindowInsets.navigationBars)
+                            },
+                        ) {
+                            NextNavigationBar(
+                                state = state,
+                                fabState = displayedFabState,
+                                contentFocusRequester = contentFocusRequester,
+                                fabFocusRequester = fabFocusRequester,
+                                showFabOnly = showNavRail,
+                            )
+                        }
                     }
 
                     if (InAppPlaybackManager.activeRequest == null && !isInPictureInPicture) {
@@ -567,6 +578,7 @@ fun NavigationLayout(
                             start = effectiveRailWidth,
                             bottom = it.calculateBottomPadding(),
                         ),
+                        miniPlayerHeight,
                     )
                 }
             },
@@ -576,12 +588,17 @@ fun NavigationLayout(
             visible = showIsolatedFab,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
+                .windowInsetsPadding(
+                    WindowInsets.displayCutout.only(WindowInsetsSides.End),
+                )
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars.only(WindowInsetsSides.End),
+                )
                 .padding(
                     end = 16.dp,
-                    bottom = if (miniPlayerHeight > 0.dp) miniPlayerHeight + 16.dp else 16.dp,
+                    bottom = if (miniPlayerHeight > 4.dp) miniPlayerHeight + 16.dp else 16.dp,
                 )
-                .thenIf(miniPlayerHeight == 0.dp) {
+                .thenIf(miniPlayerHeight <= 4.dp) {
                     navigationBarsPadding()
                 },
             enter = fadeIn(animationSpec = tween(durationMillis = 120)) +

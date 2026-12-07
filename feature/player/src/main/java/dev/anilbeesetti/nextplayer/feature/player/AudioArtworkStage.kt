@@ -38,7 +38,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1600,8 +1599,7 @@ fun AudioArtworkStage(
                     .fillMaxSize()
                     .windowInsetsPadding(
                         WindowInsets.statusBarsIgnoringVisibility
-                            .union(WindowInsets.displayCutout)
-                            .union(WindowInsets.navigationBars),
+                            .union(WindowInsets.displayCutout),
                     )
                     .padding(top = 56.dp, bottom = 12.dp, start = 24.dp, end = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(28.dp),
@@ -1722,7 +1720,6 @@ fun AudioArtworkStage(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .navigationBarsPadding()
                     .padding(horizontal = 24.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {

@@ -4,3 +4,4 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.unit.dp
 
 val LocalNavigationBottomPadding = compositionLocalOf { 0.dp }
+val LocalMiniPlayerBottomPadding = compositionLocalOf { 0.dp }
